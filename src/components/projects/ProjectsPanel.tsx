@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'next/navigation'
 import CaseDetailPanel from '@/components/CaseDetailPanel'
+import ProjectsTabs from '@/components/projects/ProjectsTabs'
 import type { ProjectPoint } from '@/components/ProjectComparePanel'
 import { useGlobalFilters } from '@/hooks/useGlobalFilters'
 import { buildApiQuery, filterOnlyQuery } from '@/lib/globalFilters'
@@ -132,11 +133,14 @@ export default function ProjectsPanel() {
   return (
     <div style={{ maxWidth: 1400, margin: '0 auto', paddingLeft: 'max(20px, env(safe-area-inset-left, 0px))', paddingRight: 'max(20px, env(safe-area-inset-right, 0px))', paddingBottom: compare.length ? 120 : 40 }}>
       <div style={{ padding: '20px 0 12px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-        <div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <ProjectsTabs />
+          <div>
           <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)' }}>建案</h1>
           <p style={{ margin: '2px 0 0', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
             各案完整銷售期的中位數（不受篩選列期間影響，其他篩選條件有效）。勾選最多 {MAX_COMPARE} 案放進比較籃。
           </p>
+          </div>
         </div>
         <input id="pj-search" type="search" value={q} onChange={e => { setQ(e.target.value); setLimit(PAGE) }}
           placeholder="搜尋建案名稱或行政區" aria-label="搜尋建案" className="pj-search" />
@@ -186,7 +190,8 @@ export default function ProjectsPanel() {
       </div>
 
       {/* 手機：卡片列 */}
-      <div className="md:hidden" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {/* display 寫在 .pj-cards：inline style 的 display 會蓋掉 md:hidden，桌機會連卡片一起顯示 */}
+      <div className="pj-cards">
         <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 4 }}>
           {COLUMNS.filter(c => c.key !== 'name').map(c => (
             <button key={c.key} type="button" onClick={() => setSortKey(c.key)} className="pj-sortchip" data-on={sort.key === c.key || undefined}>
@@ -306,6 +311,8 @@ export default function ProjectsPanel() {
           font-size:var(--text-xs); font-family:var(--font-sans); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
         .pj-name:hover { color: var(--accent-tint); text-decoration: underline; }
         .pj-warn { margin-left:6px; padding:0 6px; border-radius:999px; border:1px solid var(--border-control); color:var(--text-faint); }
+        .pj-cards { display:flex; flex-direction:column; gap:8px; }
+        @media (min-width: 768px) { .pj-cards { display:none; } }
         .pj-card { padding:12px; border:1px solid var(--border-card); border-radius:var(--radius-lg); background:var(--surface-card); }
         .pj-card[data-on] { border-color: var(--accent-wash-border); background: var(--accent-wash); }
         .pj-sortchip { flex-shrink:0; height:28px; padding:0 12px; border-radius:999px; border:1px solid var(--border-control);

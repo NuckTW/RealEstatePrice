@@ -79,10 +79,11 @@ flowchart TB
     Q2 -- "是" --> W2["逐批下載並寫入（補缺）<br/>失敗的排程下次自動補齊"]
     Q2 -- "否" --> STEP3
     W2 --> STEP3["3/3 下載本期<br/>最新 10 天 → 寫入 transactions"]
-    STEP3 --> STEP4["4/4 備查建案<br/>核准總戶數 → presale_projects"]
+    STEP3 --> STEP4["4/4 備查建案<br/>戶數・建照・起造人 → presale_projects、companies"]
     STEP4 --> LOG["寫入 scrape_logs 執行紀錄"]
     LOG --> STEP5["5/5 補齊新地址座標<br/>fetch_locations_v2.py（增量）"]
-    STEP5 --> DONE(["完成<br/>網站於 1 小時內反映（API 快取到期）"])
+    STEP5 --> STEP6["6/6 公司補資料<br/>稅籍登記 → 統編・資本額・設立日期"]
+    STEP6 --> DONE(["完成<br/>網站於 1 小時內反映（API 快取到期）"])
 ```
 
 ### 流程說明
@@ -95,6 +96,11 @@ flowchart TB
 - **金鑰輪替注意**：`SUPABASE_SERVICE_ROLE_KEY` 必須同步更新三處——本機 `.env.local`、
   Vercel 環境變數、GitHub repo secrets。漏更新 GitHub secret 時 workflow 仍顯示成功
   （寫入錯誤不會讓 job fail），需查 log 中的「寫入」字樣確認。
+- **建設公司（`companies`、`project_companies`）**：`fetch_buildcase.py` 把備查 CSV 的起造人正規化成法人名稱
+  （去除代表人姓名、自然人只記 `builder_individual`、不存姓名），並建 `project_permits`（建照號）與
+  `project_name_map`（交易表建案名寫法 → 備查建案名，處理全形半形、標點、中文期數）。營造廠（承造人）
+  官方沒有可批次取得的來源，`project_companies.source` 預留 `manual`／`license_stub` 給人工補登。
+  `enrich_companies_tax.py` 用財政部稅籍登記補統編、資本額、設立日期（失敗不影響更新）。
 - **座標補齊（`building_locations`）**：新交易帶來的新地址/新建案沒有座標就不會出現在地圖上
   （個案統計等不需座標的頁面不受影響）。`fetch_locations_v2.py`（Mapbox geocoding）已排進
   每次月度更新的最後一步，增量模式——已有座標的 `location_key` 自動跳過，只查新地址。
