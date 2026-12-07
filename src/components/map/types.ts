@@ -16,6 +16,9 @@ export interface MapMarker {
   last_tx_month?: string | null
   /** 篩選期間內最新成交日 'YYYY-MM-DD'（情報欄依日期排序用） */
   last_tx_date?: string | null
+  /** 成屋才有：由預售交屋紀錄配對推估的建案名稱（project_address_map，只帶信心高／中） */
+  project_guess?: string | null
+  project_conf?: '高' | '中' | null
 }
 
 /** 情報欄目前顯示的內容 */

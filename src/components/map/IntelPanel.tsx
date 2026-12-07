@@ -94,6 +94,7 @@ function ProjectRow({ m, range, sort, onClick, onHover }: {
         <span style={{ color: 'var(--text-strong)', fontWeight: 'var(--weight-semibold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.display_name}</span>
         <span style={{ fontSize: 'var(--text-3xs)', color: 'var(--text-faint)' }}>
           {m.district}・{m.case_type}
+          {!presale && m.project_guess && <span style={{ color: 'var(--accent-tint)' }}>・{m.project_guess}</span>}
           {presale && m.sales_ratio != null ? `・銷售 ${m.sales_ratio}%` : ''}
           {sort === 'date' && m.last_tx_date
             ? `・最新 ${rocDate(m.last_tx_date)}`
@@ -200,12 +201,22 @@ export default function IntelPanel(p: Props) {
         district={m.district}
         filters={p.filters}
         onClose={() => onSelect(sel.from ?? { kind: 'viewport' })}
+        subtitle={!presale && m.project_guess ? (
+          // 成屋的推估建案：由預售交屋的實價登錄紀錄配對而來，標明是推估
+          <span title="依實價登錄的預售交屋紀錄配對推估，非官方資料">
+            <span style={{ color: 'var(--text-muted)' }}>推估建案　</span>
+            <span style={{ color: 'var(--accent-tint)', fontWeight: 'var(--weight-semibold)' }}>{m.project_guess}</span>
+            <span style={{ color: 'var(--text-faint)', fontSize: 'var(--text-3xs)', marginLeft: 6 }}>信心{m.project_conf}・由預售交屋紀錄配對</span>
+          </span>
+        ) : undefined}
         actions={<>
           <span className="ip-tag">均價 {m.unit_price || '—'} 萬/坪</span>
           {m.avg_total ? <span className="ip-tag">均總價 {m.avg_total.toLocaleString()} 萬</span> : null}
           {presale && m.total_units ? <span className="ip-tag">銷售 {m.sold_total ?? '—'}/{m.total_units} 戶</span> : null}
           <button type="button" className="ip-link" onClick={() => onFocus(m.location_key)}>在地圖上定位</button>
           {presale && <Link className="ip-link" href={`/projects${qs ? `${qs}&` : '?'}projects=${encodeURIComponent(m.location_key)}`}>加入建案比較 →</Link>}
+          {/* 推估建案放進建案頁比較籃；不帶目前篩選：成屋常用「成屋＋屋齡」篩選，套到預售比較會濾掉整個建案 */}
+          {!presale && m.project_guess && <Link className="ip-link" href={`/projects?projects=${encodeURIComponent(m.project_guess)}`}>把推估建案加入比較 →</Link>}
         </>}
       />
       </>

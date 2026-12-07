@@ -122,9 +122,13 @@ export default function MapWorkbench() {
   }, [sel, pointRadius])
 
   const suggestions = useMemo(() => {
-    const kw = q.trim()
+    // 全形半形、台臺都視為相同：成屋地址是「南灣街２１號」，使用者通常打「南灣街21號」
+    const norm = (s: string) => s.normalize('NFKC').replace(/台/g, '臺').toLowerCase()
+    const kw = norm(q.trim())
     if (!kw) return []
-    return markers.filter(m => m.display_name.includes(kw)).sort((a, b) => b.count - a.count).slice(0, 8)
+    return markers
+      .filter(m => norm(m.display_name).includes(kw) || (m.project_guess != null && norm(m.project_guess).includes(kw)))
+      .sort((a, b) => b.count - a.count).slice(0, 8)
   }, [q, markers])
 
   const pickSuggestion = (m: MapMarker) => {
@@ -180,7 +184,7 @@ export default function MapWorkbench() {
                   <li key={m.location_key}>
                     <button type="button" onClick={() => pickSuggestion(m)}>
                       <span>{m.display_name}</span>
-                      <span style={{ color: 'var(--text-faint)' }}>{m.district}・{m.case_type}</span>
+                      <span style={{ color: 'var(--text-faint)' }}>{m.district}・{m.case_type}{m.project_guess ? `・${m.project_guess}` : ''}</span>
                     </button>
                   </li>
                 ))}
