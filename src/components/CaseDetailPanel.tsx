@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { FilterValues } from './FilterBar'
 
 interface DetailRow {
@@ -37,6 +37,8 @@ interface Props {
   embedded?: boolean
   /** 標頭下方的額外操作（例如「在地圖上看」） */
   actions?: ReactNode
+  /** 標題正下方的補充說明（例如成屋的推估建案名） */
+  subtitle?: ReactNode
 }
 
 function rocDate(iso: string) {
@@ -163,7 +165,7 @@ function ExpandedDetail({ row, caseType }: { row: DetailRow; caseType: 'presale'
 }
 
 /* ── 主元件 ──────────────────────────────────────────────────── */
-export default function CaseDetailPanel({ open, caseName, caseType, district, filters, onClose, embedded = false, actions }: Props) {
+export default function CaseDetailPanel({ open, caseName, caseType, district, filters, onClose, embedded = false, actions, subtitle }: Props) {
   // query 當作資料的識別鍵；rows/loading 由「手上的資料是否對應目前的 query」推導，
   // 不在 effect 裡同步呼叫 setState（會被 react-hooks/set-state-in-effect 判違規）
   const query = useMemo(() => {
@@ -275,6 +277,7 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
               margin: 0, fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)',
               color: 'var(--text-strong)', fontFamily: 'var(--font-sans)',
             }}>{caseName}</h2>
+            {subtitle && <div style={{ marginTop: 4, fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)' }}>{subtitle}</div>}
             {!loading && rows.length > 0 && (
               <p style={{ margin: '4px 0 0', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', fontFamily: 'var(--font-sans)' }}>
                 共 {rows.length} 筆交易紀錄
@@ -338,9 +341,8 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
               </thead>
               <tbody>
                 {rows.map((row, i) => (
-                  <>
+                  <Fragment key={i}>
                     <tr
-                      key={i}
                       onClick={() => setExpanded(expanded === i ? null : i)}
                       style={{
                         borderBottom: '1px solid var(--border-card)',
@@ -419,7 +421,7 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

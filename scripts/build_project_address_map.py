@@ -1,6 +1,6 @@
 """
 build_project_address_map.py
-成屋門牌 → 建案名稱 對照表（唯讀，不寫入資料庫）
+成屋門牌 → 建案名稱 對照表
 
 原理：
   預售屋交屋過戶時，地政士會再申報一次成屋交易，
@@ -19,12 +19,18 @@ build_project_address_map.py
 產出（皆為 UTF-8 BOM，Excel 可直接開）：
   data/project_address_map.csv  每個門牌號一列
   data/project_summary.csv      每個建案一列（含門牌清單）
+加 --write 時，另外整表同步到 Supabase 的 project_address_map（網站成屋標記用）：
+  以「去樓層原始地址 + 行政區」為鍵 upsert，本次沒產出的舊列會刪掉。
+  資料表要先用 supabase/migrations/20261207_project_address_map.sql 建好。
 
-執行方式：python3 scripts/build_project_address_map.py
+執行方式：
+  python3 scripts/build_project_address_map.py           # 只產 CSV
+  python3 scripts/build_project_address_map.py --write   # 產 CSV ＋ 寫入資料表
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import datetime as dt
 import os
@@ -47,6 +53,9 @@ OUT_SUMMARY = os.path.join(ROOT, 'data', 'project_summary.csv')
 FIELDS = ('district, address, transaction_date, total_price, floor, total_floors, '
           'land_area_sqm, rooms, building_type, completion_date')
 TIER_LABEL = {1: '精確配對', 2: '放寬配對', 3: '同路段擴散', 4: '同區擴散'}
+# 跟網站成屋標記（src/lib/queries/map.ts）完全相同的「去樓層」規則，location_key 才 JOIN 得起來
+SITE_LOC_RE = re.compile(r'[0-9零一二三四五六七八九十百千]+樓.*$')
+TABLE = 'project_address_map'
 
 
 def rpc_keyset(select: str, where: str, page: int = 10000) -> list[dict]:
@@ -150,7 +159,7 @@ def relaxed_ok(h: dict, p: dict) -> bool:
     return days == 0 or price_diff <= 0.01 or (days <= 90 and price_diff <= 0.10)
 
 
-def main() -> None:
+def main(write: bool = False) -> None:
     print('撈取預售與成屋…')
     pre = rpc_keyset(FIELDS + ', project_name', 'is_presale AND project_name IS NOT NULL')
     homes = rpc_keyset(
@@ -384,6 +393,39 @@ def main() -> None:
     print('  成屋交易覆蓋率（高＋中）：' + '、'.join(f'{bt} {c[1] / c[0]:.0%}' for bt, c in cov.items()))
     print(f'→ {os.path.relpath(OUT_MAP, ROOT)}\n→ {os.path.relpath(OUT_SUMMARY, ROOT)}')
 
+    if write:
+        sync_table(homes, map_rows)
+
+
+def sync_table(homes: list[dict], map_rows: list[dict]) -> None:
+    """整表同步到 project_address_map：一個門牌號可能有多種原始寫法（全形、帶里名、裸路名），逐一展開"""
+    by_door = {r['門牌號']: r for r in map_rows}
+    rows: dict[tuple[str, str], dict] = {}
+    run_at = dt.datetime.now(dt.timezone.utc).isoformat()
+    for h in homes:
+        r = by_door.get(h['k'])
+        if not r or not h['district'] or not h['address']:
+            continue
+        loc = SITE_LOC_RE.sub('', h['address'], count=1)
+        rows.setdefault((loc, h['district']), {
+            'location_key': loc,
+            'district': h['district'],
+            'door_key': r['門牌號'],
+            'project_name': r['建案名稱'],
+            'confidence': r['信心'],
+            'method': r['配對方式'],
+            'evidence': r['佐證數'],
+            'alt_projects': r['其他候選建案'] or None,
+            'updated_at': run_at,
+        })
+    batch = list(rows.values())
+    print(f'\n寫入 {TABLE}：{len(batch):,} 列（門牌 {len(by_door):,} 個展開成原始地址寫法）')
+    for i in range(0, len(batch), 500):
+        sb.table(TABLE).upsert(batch[i:i + 500], on_conflict='location_key,district').execute()
+    # upsert 全部成功後才刪舊列（本次沒產出的地址，例如資料修正後不再成立的配對）
+    stale = sb.table(TABLE).delete(count='exact').lt('updated_at', run_at).execute()
+    print(f'  完成，刪除過期列 {stale.count or 0:,} 筆')
+
 
 def write_csv(path: str, rows: list[dict]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -394,4 +436,6 @@ def write_csv(path: str, rows: list[dict]) -> None:
 
 
 if __name__ == '__main__':
-    main()
+    ap = argparse.ArgumentParser(description='成屋門牌 → 建案名稱 對照表')
+    ap.add_argument('--write', action='store_true', help='同步寫入 Supabase 的 project_address_map 資料表')
+    main(write=ap.parse_args().write)
