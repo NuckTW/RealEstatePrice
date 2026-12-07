@@ -54,6 +54,8 @@ data/*.json
 *.tsbuildinfo
 next-env.d.ts
 !data/housing_price_index.csv
+# 工務局施工建案明細表 105–112 年開工舊檔（原始資料已下架，只剩網頁時光機，保留一份重匯用）
+!data/tainan_permit_archive.csv
 
 # Google Drive 捷徑檔（本機同步產生，不進版控）
 *.gsheet
