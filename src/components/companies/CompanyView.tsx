@@ -118,8 +118,9 @@ function BrandBox({ brand, sameAddress, selfId, onPick }: { brand: CompanyBrand 
             </div>
           )}
           <p className="bd-fine">
-            {brand.status === 'confirmed' ? '已人工確認。' : '自動歸併，可能有誤：'}
-            {brand.evidence ?? '稅籍同營業地址且名稱首字相同'}。商務中心、事務所等共用地址不參與歸併。
+            {brand.status === 'confirmed'
+              ? <>已人工確認為同集團{brand.evidence ? `（${brand.evidence}）` : ''}。</>
+              : <>自動歸併，可能有誤：{brand.evidence ?? '稅籍同營業地址且名稱首字相同'}。商務中心、事務所等共用地址不參與歸併。</>}
           </p>
         </>
       )}
