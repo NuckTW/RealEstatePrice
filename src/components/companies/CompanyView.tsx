@@ -108,13 +108,17 @@ function BrandBox({ brand, sameAddress, selfId, onPick }: { brand: CompanyBrand 
             {brand.members.map(m => (
               <span key={m.id}>
                 {m.id === selfId ? <b style={{ color: 'var(--text-strong)' }}>{m.name}</b> : <CompanyLink c={m} onPick={onPick} />}
-                <span className="bd-link-sub">{[m.projects ? `預售 ${m.projects} 案` : '', m.batches ? `建照 ${m.batches} 批` : ''].filter(Boolean).join('・') || '—'}</span>
+                <span className="bd-link-sub">{[
+                  m.projects ? `預售 ${m.projects} 案` : '',
+                  m.batches ? `起造 ${m.batches} 批` : '',
+                  m.contractorBatches ? `承造 ${m.contractorBatches} 批` : '',
+                ].filter(Boolean).join('・') || '—'}</span>
               </span>
             ))}
           </div>
           {totals && (
             <div className="bd-meta">
-              品牌合計：預售 {fmt(totals.projects)} 案・{fmt(totals.units)} 戶・105–112 年開工建照 {fmt(totals.batches)} 批
+              品牌合計：預售 {fmt(totals.projects)} 案・{fmt(totals.units)} 戶・105–112 年開工建照（起造）{fmt(totals.batches)} 批
             </div>
           )}
           <p className="bd-fine">

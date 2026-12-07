@@ -461,7 +461,10 @@ export async function fetchCompanyBrand(id: number): Promise<Row | null> {
              (SELECT coalesce(sum(pp.total_units), 0)::int FROM project_companies x JOIN presale_projects pp ON pp.project_name = x.project_name
                WHERE x.company_id = c.id AND x.role = 'builder') AS units,
              (SELECT count(DISTINCT pa.batch_key)::int FROM permit_archive_companies ac JOIN permit_archive pa ON pa.permit_no = ac.permit_no
-               WHERE ac.company_id = c.id AND ac.role = 'builder') AS batches
+               WHERE ac.company_id = c.id AND ac.role = 'builder') AS batches,
+             -- 同集團的營造廠（例：宏騏營造）只有承造紀錄，另外算
+             (SELECT count(DISTINCT pa.batch_key)::int FROM permit_archive_companies ac JOIN permit_archive pa ON pa.permit_no = ac.permit_no
+               WHERE ac.company_id = c.id AND ac.role = 'contractor') AS "contractorBatches"
       FROM company_brands cb JOIN companies c ON c.id = cb.company_id
       WHERE cb.brand_id = (SELECT brand_id FROM my) AND cb.status <> 'rejected'
     )

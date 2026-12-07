@@ -124,7 +124,7 @@ export interface CompanyBrand {
   name: string
   status: string                 // auto | confirmed
   evidence: string | null
-  members: { id: number; name: string; projects: number; units: number; batches: number }[]
+  members: { id: number; name: string; projects: number; units: number; batches: number; contractorBatches?: number }[]
 }
 
 export interface CompanyDetail {
