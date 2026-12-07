@@ -374,8 +374,10 @@ function ArchiveBox({ archive, onPick }: { archive: CompanyArchive; onPick: Pick
 }
 
 /** 開工日（同批多張建照開工日不同時顯示區間） */
-const startedOf = (b: ArchiveBatch) =>
-  b.startedFrom === b.startedTo || !b.startedTo ? roc(b.startedFrom) : `${roc(b.startedFrom)}–${roc(b.startedTo)}`
+function startedOf(b: ArchiveBatch): string {
+  const from = roc(b.startedFrom), to = roc(b.startedTo)
+  return !b.startedTo || from === to ? from : `${from}–${to}`   // 同月不同日只顯示一次
+}
 
 /** 該批的合作對象（起造人看承造人、承造人看起造人） */
 function BatchPartners({ b, onPick }: { b: ArchiveBatch; onPick: Pick }) {
