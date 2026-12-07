@@ -1,24 +1,17 @@
 'use client'
 
-import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import ProjectsTabs from '@/components/projects/ProjectsTabs'
-import { ROLE_LABEL, type CompanyDetail, type CompanyHit, type CompanyProject, type CompanyRoleFilter } from './types'
+import CompanyView from './CompanyView'
+import { yearRange } from './format'
+import type { CompanyDetail, CompanyHit, CompanyRoleFilter } from './types'
 
 const ROLE_CHIPS: { key: CompanyRoleFilter; label: string }[] = [
   { key: 'all',        label: '全部' },
   { key: 'builder',    label: '建設公司' },
   { key: 'contractor', label: '營造廠' },
 ]
-
-/** 'YYYY-MM-DD' 或 'YYYY-MM' → 民國 'YYY/MM' */
-function roc(s: string | null): string {
-  if (!s || s.length < 7) return '—'
-  return `${parseInt(s.slice(0, 4)) - 1911}/${s.slice(5, 7)}`
-}
-const rocYear = (y: number | null) => (y == null ? '—' : String(y - 1911))
-const fmt = (v: number | null, d = 0) => (v == null ? '—' : v.toLocaleString('zh-TW', { maximumFractionDigits: d, minimumFractionDigits: d }))
 
 /** 寫回網址（?q=&role=&c=），保留其他參數 */
 function writeUrl(q: string, role: CompanyRoleFilter, id: number | null) {
@@ -83,7 +76,7 @@ export default function BuildersPanel() {
         <div>
           <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)' }}>建商查詢</h1>
           <p style={{ margin: '2px 0 0', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-            搜尋建設公司或營造廠，看歷年建案、戶數、完工與預售成交。也可以輸入建案名反查起造人。
+            搜尋建設公司或營造廠，看歷年建案、去化、完工後轉手、常合作對象與同品牌公司。也可以輸入建案名反查起造人與承造人。
           </p>
         </div>
       </div>
@@ -99,10 +92,14 @@ export default function BuildersPanel() {
             ))}
           </div>
           <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-faint)' }} aria-live="polite">
-            {listLoading ? '查詢中…' : list?.error ? '查詢失敗，請稍後再試' : debouncedQ ? `找到 ${hits.length} 家` : `建案數最多的 ${hits.length} 家`}
+            {listLoading ? '查詢中…' : list?.error ? '查詢失敗，請稍後再試' : debouncedQ ? `找到 ${hits.length} 家` : `案量最多的 ${hits.length} 家`}
           </div>
-          {!listLoading && role === 'contractor' && hits.length === 0 && (
-            <div className="bd-note">營造廠（承造人）資料第二階段建置中：官方沒有可批次下載的承造人資料，會依建照號逐案補登並標示來源。</div>
+          {!listLoading && role === 'contractor' && (
+            <div className="bd-note">
+              {hits.length === 0
+                ? '營造廠（承造人）資料尚未匯入。'
+                : '承造人來自臺南市工務局施工建案明細表（105–112 年開工）；113 年後領照的預售建案多半還沒有承造人資料。'}
+            </div>
           )}
           <ul className="bd-list">
             {hits.map(h => (
@@ -110,15 +107,23 @@ export default function BuildersPanel() {
                 <button type="button" className="bd-item" aria-current={selected === h.id || undefined} onClick={() => pick(h.id)}>
                   <span style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
                     <b className="bd-name">{h.name}</b>
-                    <span className="mono" style={{ flexShrink: 0, color: 'var(--text-strong)', fontSize: 'var(--text-xs)' }}>{h.projects} 案</span>
+                    <span className="mono" style={{ flexShrink: 0, color: 'var(--text-strong)', fontSize: 'var(--text-xs)' }}>
+                      {h.projects > 0 ? `${h.projects} 案` : `${h.batches} 批`}
+                    </span>
                   </span>
                   <span className="bd-meta">
                     {h.builderProjects > 0 && <span className="bd-tag">起造 {h.builderProjects}</span>}
                     {h.contractorProjects > 0 && <span className="bd-tag bd-tag-alt">承造 {h.contractorProjects}</span>}
+                    {h.batches > 0 && (
+                      <span title="105–112 年開工建照批數（含透天、自地自建）">
+                        建照 {h.builderBatches > 0 && `起造 ${h.builderBatches}`}{h.builderBatches > 0 && h.contractorBatches > 0 && '・'}{h.contractorBatches > 0 && `承造 ${h.contractorBatches}`} 批
+                      </span>
+                    )}
                     {h.totalUnits ? <span>{h.totalUnits.toLocaleString()} 戶</span> : null}
-                    {h.firstYear && <span>{h.firstYear === h.lastYear ? `${rocYear(h.firstYear)} 年` : `${rocYear(h.firstYear)}–${rocYear(h.lastYear)} 年`}</span>}
+                    {h.firstYear && <span>{yearRange(h.firstYear, h.lastYear)} 年</span>}
                     <span>{h.districts.map(d => d.name).join('、')}</span>
                   </span>
+                  {h.brand && h.brand.size > 1 && <span className="bd-via">品牌：{h.brand.name}（{h.brand.size} 家）</span>}
                   {h.viaProjects.length > 0 && <span className="bd-via">建案：{h.viaProjects.join('、')}</span>}
                 </button>
               </li>
@@ -141,9 +146,12 @@ export default function BuildersPanel() {
       </div>
 
       <p style={{ marginTop: 20, fontSize: 'var(--text-3xs)', color: 'var(--text-faint)', lineHeight: 1.7 }}>
-        資料來源：內政部實價登錄「預售屋建案備查」的起造人（2021 年 7 月起申報的預售建案；更早的建案與成屋社區尚未納入）。
-        起造人只顯示法人名稱，自然人起造不顯示姓名。同一品牌常以不同公司名義起造，目前依法人名稱分開列。
-        單價為預售成交中位數（排除特殊關係交易）；工期＝建照核發到第 1 次登記。
+        資料來源：起造人＝內政部實價登錄「預售屋建案備查」（2021 年 7 月起申報）；承造人與歷年建照＝臺南市工務局「施工建案明細表」
+        （政府資料開放授權條款，已下架，取自網頁時光機保存的 105–112 年開工資料，承造人可能於施工期間變更，以主管機關執照存根為準）；
+        統編、資本額、營業地址＝財政部稅籍登記。只顯示法人與商號名稱，自然人不顯示姓名。
+        品牌依稅籍同營業地址＋名稱首字自動歸併，可能有誤。單價為預售成交中位數（排除特殊關係交易）；工期＝建照核發到第 1 次登記；
+        去化＝預售成交戶數 ÷ 備查總戶數（合建地主戶、保留戶不在實價登錄，比例會偏低；最近約 2 個月成交尚未登完）；
+        轉手＝完工後成屋轉手中位單價 vs 預售中位單價（排除車位未拆價、店面、預售交屋的二次申報，兩邊各需 5 筆以上）。
       </p>
 
       <style>{`
@@ -188,125 +196,22 @@ export default function BuildersPanel() {
         @media (min-width: 768px) { .bd-cards { display:none; } }
         .bd-card { padding:12px; border:1px solid var(--border-card); border-radius:var(--radius-lg); background:var(--surface-card); display:flex; flex-direction:column; gap:6px; }
         .bd-done { padding:0 6px; border-radius:999px; border:1px solid var(--border-control); color:var(--text-muted); font-size:var(--text-3xs); }
+        .bd-h3 { margin:0; font-size:var(--text-sm); font-weight:600; color:var(--text-strong); display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+        .bd-h3-sub { font-size:var(--text-3xs); font-weight:400; color:var(--text-muted); }
+        .bd-fine { margin:0; font-size:var(--text-3xs); color:var(--text-faint); line-height:1.6; }
+        .bd-link-sub { margin-left:4px; font-size:var(--text-3xs); color:var(--text-faint); font-weight:400; }
+        .bd-src { margin-left:4px; padding:0 5px; border-radius:999px; border:1px solid var(--border-card); font-size:var(--text-3xs); color:var(--text-faint); white-space:nowrap; }
+        .bd-partners { display:grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap:6px; }
+        .bd-partner { display:flex; flex-direction:column; gap:2px; text-align:left; padding:8px 10px; border:1px solid var(--border-card); border-radius:var(--radius-lg);
+          background:var(--surface-card); cursor:pointer; font-family:var(--font-sans); min-width:0; }
+        .bd-partner:hover { background: var(--surface-hover); }
+        .bd-partner .bd-link-sub { margin-left:0; }
+        .bd-blist { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; }
+        .bd-blist li { display:flex; flex-direction:column; gap:4px; padding:10px 0; border-bottom:1px solid var(--border-card); }
+        .bd-blist li:first-child { border-top:1px solid var(--border-card); }
+        @media (min-width: 768px) { .bd-blist { display:none; } }
+        .bd-caption { caption-side:top; text-align:left; padding:10px 12px 4px; font-size:var(--text-sm); font-weight:600; color:var(--text-strong); }
       `}</style>
     </div>
-  )
-}
-
-/** 公司頁：摘要 KPI ＋ 歷年建案 */
-function CompanyView({ data, onPick }: { data: CompanyDetail; onPick: (id: number) => void }) {
-  const { company, summary: s, projects } = data
-  const nBuilder = projects.filter(p => p.roles.includes('builder')).length
-  const nContractor = projects.filter(p => p.roles.includes('contractor')).length
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="bd-box" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 'var(--text-lg)', color: 'var(--text-strong)' }}>{company.name}</h2>
-          <div className="bd-meta" style={{ marginTop: 4 }}>
-            {nBuilder > 0 && <span className="bd-tag">建設公司・起造 {nBuilder} 案</span>}
-            {nContractor > 0 && <span className="bd-tag bd-tag-alt">營造廠・承造 {nContractor} 案</span>}
-            {company.capital != null && <span>資本額 {fmt(company.capital / 10000)} 萬</span>}
-            {company.establishedOn && <span>設立 {roc(company.establishedOn)}</span>}
-          </div>
-        </div>
-        <div className="bd-kpis">
-          <div className="bd-kpi"><span>建案</span><b>{s.projects}<small>案</small></b></div>
-          <div className="bd-kpi"><span>總戶數（備查）</span><b>{fmt(s.totalUnits)}<small>戶</small></b></div>
-          <div className="bd-kpi"><span>已完工</span><b>{s.completed}<small>/ {s.projects}</small></b></div>
-          <div className="bd-kpi"><span>建照年份（民國）</span><b>{s.firstYear ? (s.firstYear === s.lastYear ? rocYear(s.firstYear) : `${rocYear(s.firstYear)}–${rocYear(s.lastYear)}`) : '—'}</b></div>
-          <div className="bd-kpi"><span>中位工期</span><b>{s.buildMonthsMedian == null ? '—' : fmt(s.buildMonthsMedian)}<small>{s.buildMonthsMedian == null ? '' : '個月'}</small></b></div>
-          <div className="bd-kpi"><span>各案中位單價</span><b>{fmt(s.priceMedianOfProjects, 1)}<small>{s.priceMedianOfProjects == null ? '' : '萬/坪'}</small></b></div>
-        </div>
-        {s.districts.length > 0 && (
-          <div className="bd-meta" aria-label="推案行政區">
-            推案區域：{s.districts.map(d => <span key={d.name} className="bd-tag bd-tag-alt">{d.name} {d.count}</span>)}
-          </div>
-        )}
-      </div>
-
-      {/* 桌機：表格 */}
-      <div className="hidden md:block bd-box" style={{ padding: 0, overflowX: 'auto' }}>
-        <table className="bd-table">
-          <thead>
-            <tr>
-              <th scope="col" style={{ textAlign: 'left' }}>建案</th>
-              <th scope="col">行政區</th>
-              <th scope="col">戶數</th>
-              <th scope="col">建照</th>
-              <th scope="col">完工</th>
-              <th scope="col">工期</th>
-              <th scope="col">中位單價</th>
-              <th scope="col">預售成交</th>
-              <th scope="col"><span className="sr-only">連結</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {projects.map(p => (
-              <tr key={p.name}>
-                <td style={{ textAlign: 'left' }}><ProjectNameCell p={p} onPick={onPick} /></td>
-                <td>{p.district || '—'}</td>
-                <td className="mono">{fmt(p.totalUnits)}</td>
-                <td className="mono">{roc(p.permitDate)}</td>
-                <td className="mono">{p.firstRegDate ? roc(p.firstRegDate) : <span className="bd-done">興建中</span>}</td>
-                <td className="mono">{p.buildMonths == null ? '—' : `${p.buildMonths} 月`}</td>
-                <td className="mono">{p.priceMedian == null ? '—' : `${p.priceMedian.toFixed(1)} 萬`}</td>
-                <td className="mono">{p.txCount ? `${p.txCount} 筆` : '—'}{p.firstTx && <span className="bd-sub">{roc(p.firstTx)}–{roc(p.lastTx)}</span>}</td>
-                <td>{p.txName && <Link className="bd-link" href={`/?project=${encodeURIComponent(p.txName)}`}>地圖 →</Link>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* 手機：卡片 */}
-      {/* display 寫在 .bd-cards（inline style 會蓋掉 md:hidden） */}
-      <div className="bd-cards">
-        {projects.map(p => (
-          <div key={p.name} className="bd-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-              <ProjectNameCell p={p} onPick={onPick} />
-              <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                <b className="mono" style={{ color: 'var(--text-strong)' }}>{p.priceMedian == null ? '—' : p.priceMedian.toFixed(1)}</b>
-                <div style={{ fontSize: 'var(--text-3xs)', color: 'var(--text-faint)' }}>萬/坪</div>
-              </div>
-            </div>
-            <div className="bd-meta">
-              <span>{p.district}</span>
-              <span>{fmt(p.totalUnits)} 戶</span>
-              <span>建照 {roc(p.permitDate)}</span>
-              {p.firstRegDate ? <span>完工 {roc(p.firstRegDate)}{p.buildMonths != null ? `（${p.buildMonths} 月）` : ''}</span> : <span className="bd-done">興建中</span>}
-              {p.txCount > 0 && <span>成交 {p.txCount} 筆</span>}
-              {p.txName && <Link className="bd-link" href={`/?project=${encodeURIComponent(p.txName)}`}>地圖 →</Link>}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-/** 建案名稱格：名稱、角色、用途；同案其他公司可點過去 */
-function ProjectNameCell({ p, onPick }: { p: CompanyProject; onPick: (id: number) => void }) {
-  const roleText = p.roles.map(r => ROLE_LABEL[r] ?? r).join('・')
-  return (
-    <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-      <span className="bd-pname">{p.name}</span>
-      <span className="bd-sub">{roleText}{p.mainUse ? `・${p.mainUse}` : ''}</span>
-      {(p.partners.length > 0 || p.individualCoBuilder) && (
-        <span className="bd-sub">
-          同案：
-          {p.partners.map((x, i) => (
-            <span key={`${x.id}-${x.role}`}>
-              {i > 0 && '、'}
-              <button type="button" className="bd-link" onClick={() => onPick(x.id)}>{x.name}</button>
-              <span>（{ROLE_LABEL[x.role] ?? x.role}）</span>
-            </span>
-          ))}
-          {p.individualCoBuilder && <span>{p.partners.length ? '、' : ''}個人起造</span>}
-        </span>
-      )}
-    </span>
   )
 }

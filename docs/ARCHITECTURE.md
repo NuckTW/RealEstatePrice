@@ -98,9 +98,26 @@ flowchart TB
   （寫入錯誤不會讓 job fail），需查 log 中的「寫入」字樣確認。
 - **建設公司（`companies`、`project_companies`）**：`fetch_buildcase.py` 把備查 CSV 的起造人正規化成法人名稱
   （去除代表人姓名、自然人只記 `builder_individual`、不存姓名），並建 `project_permits`（建照號）與
-  `project_name_map`（交易表建案名寫法 → 備查建案名，處理全形半形、標點、中文期數）。營造廠（承造人）
-  官方沒有可批次取得的來源，`project_companies.source` 預留 `manual`／`license_stub` 給人工補登。
-  `enrich_companies_tax.py` 用財政部稅籍登記補統編、資本額、設立日期（失敗不影響更新）。
+  `project_name_map`（交易表建案名寫法 → 備查建案名，處理全形半形、標點、中文期數）。
+  `enrich_companies_tax.py` 用財政部稅籍登記補統編、資本額、設立日期與營業地址（`tax_address`、
+  同址營業人數 `tax_address_density`；失敗不影響更新）。
+- **營造廠（承造人，`permit_archive`、`permit_archive_companies`）**：唯一可自動取得的來源是臺南市工務局
+  「施工建案明細表」，政府資料開放平台已下架，改由網頁時光機（Wayback Machine）保存的 105–112 年開工舊檔
+  一次性建檔，**不進月度排程**（113 年後沒有來源，不人工補登）：
+  1. `build_permit_archive.py`：下載 16 份舊檔 → 解析起造人／承造人（`builder_utils.parse_contractor`，
+     「自辦／免承造」記為 `contractor_self`）→ `data/tainan_permit_archive.csv`（28,830 張建照）。
+  2. `import_permit_archive.py`：寫入 `permit_archive`（建照）與 `permit_archive_companies`（建照↔公司），
+     依「同起造人、同承造人、同行政區、發照日相隔 ≤30 天」分批（`batch_key`＝該批第一張建照號）；
+     能用建照號對到預售建案的，承造人另寫入 `project_companies`（`source='tainan_permit_archive'`）。
+- **品牌歸併（`brands`、`company_brands`）**：`build_brands.py` 把「稅籍營業地址相同（正規化到門牌，
+  去樓層）＋名稱像建商＋名稱首字相同」的建設公司 union-find 成一組；同址營業人超過 6 家視為商務中心、
+  事務所共用地址，不歸併。結果標 `status='auto'`，人工改成 `confirmed`／`rejected`（或 `method='manual'`）
+  後重跑不會被覆蓋。執行順序：migration → `import_permit_archive.py` → `enrich_companies_tax.py` → `build_brands.py`。
+- **公司頁指標（`/api/companies/[id]`，查詢時計算、不落表）**：
+  去化＝預售成交戶數（`unit_number`＋樓層去重）÷ 備查總戶數；開賣半年去化只在「第一筆成交 + 183 天」
+  早於資料截止日前 60 天時計算（實價登錄揭露時滯）。轉手＝完工後成屋交易（經 `project_address_map`
+  高信心配對、排除特殊關係／親友／解約／車位拆算／店面）中位單價 vs 預售中位單價，兩邊各需 ≥5 筆，
+  相隔滿 1 年才年化。第二階段資料表不存在時，搜尋退回舊版 SQL、公司頁只顯示第一階段內容。
 - **座標補齊（`building_locations`）**：新交易帶來的新地址/新建案沒有座標就不會出現在地圖上
   （個案統計等不需座標的頁面不受影響）。`fetch_locations_v2.py`（Mapbox geocoding）已排進
   每次月度更新的最後一步，增量模式——已有座標的 `location_key` 自動跳過，只查新地址。

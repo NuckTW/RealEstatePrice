@@ -51,10 +51,25 @@ def norm_project_name(name: str | None) -> str:
 # 法人名稱結尾（取到第一個出現的結尾為止，後面的「代表人○○○」一律丟掉）
 _CORP_END = re.compile(r'^(.+?(?:股份有限公司|有限公司|無限公司|兩合公司|公司|合作社|基金會|協會|銀行|農會|事務所))')
 # 沒有公司結尾、但屬機關團體（例：臺南市政府、財團法人…）
-_ORG_HINT = re.compile(r'政府|公所|局|署|部|處|財團法人|社團法人|寺|宮|廟|教會|學校|大學'
-                      r'|建設|開發|營造|建築|實業|興業|企業|事業|投資|機構|集團')  # 「旺第建設」這種省略公司字樣
+_ORG_HINT = re.compile(r'政府|公所|局|署|部|處|財團法人|社團法人|寺|宮|廟|教會|學校|大學|小學|中學|高中|國小|國中|醫院|委員會|籌備會|籌備處'
+                      r'|建設|開發|營造|建築|實業|興業|企業|事業|投資|機構|集團'  # 「旺第建設」這種省略公司字樣
+                      r'|包工業|工程行')  # 「巨東土木包工業」：營造業法的土木包工業商號，不是自然人
 # 代表人等字樣之後都是個人姓名
 _REP_WORDS = re.compile(r'\s*(?:法定)?(?:代表人|負責人|代理人|董事長)[:：\s]*.*$')
+# 機關學校的首長職稱＋姓名：「國立成功大學校長:蘇○○」「臺南市體育處代理處長:林○○」「…國民小學校長康○○」
+# 職稱後面要接冒號／空白、2–4 字（姓名）或直接結尾，避免「東區長榮國小」的「區長」被誤切
+_TITLE_WORDS = re.compile(r'(?:代理)?(?:校長|局長|處長|市長|區長|所長|院長|署長|部長|館長|園長|隊長|站長|場長|廠長'
+                          r'|主任委員|主委|主任|執行長|總經理|理事長|會長|社長|鄉長|鎮長|村長|里長|主席|住持|管理人|管理者'
+                          r'|段長|課長|科長|組長|秘書長|總幹事|召集人|董事|監事)'
+                          r'(?:[:：\s].*|[一-鿿?]{2,4})?$')
+# 職稱不在清單裡也一樣：冒號後面 2–4 字到結尾視為姓名，一律拿掉
+_COLON_NAME = re.compile(r'[:：][一-鿿?]{2,4}$')
+# 「…局長葉○○等壹人」
+_N_PEOPLE = re.compile(r'等[壹一貳二兩參三肆四伍五陸六柒七捌八玖九拾十\d]+人$')
+# 「竹溪禪寺黃○○(資定師父)」「福德爺廟洪○○」：寺廟名後面直接接管理人姓名
+_TEMPLE_NAME = re.compile(r'([寺宮廟殿壇])(?!籌備|籌建|管理|委員|基金|協會|董事|重建)[一-鿿?]{2,4}(?:[(（【].*)?$')
+# 「黃○○(鎮山宮籌備會」：自然人代表宗教團體起造 → 只留括號內的團體名
+_PERSON_PAREN = re.compile(r'^([一-鿿]{2,4})[(（【](.+)$')
 _SPLIT = re.compile(r'[、,，;；/]|(?<=公司)\s*及\s*')
 
 
@@ -64,13 +79,48 @@ def company_key(name: str) -> str:
     return re.sub(r'\s+', '', s)
 
 
+def _clean_chars(s: str) -> str:
+    """舊檔 Big5 造字區的罕用字（U+E000–F8FF）→ ?，之後再用稅籍登記補回；控制字元直接拿掉"""
+    return ''.join('?' if unicodedata.category(ch) == 'Co' else ch for ch in s if unicodedata.category(ch) != 'Cc')
+
+
+# 3 個字的機關團體（「鎮安宮」「代天府」）；其他 3 字的多半是人名，不收
+_ORG3 = re.compile(r'[寺宮廟府殿處局署]$')
+
+
 def clean_company_name(name: str) -> str:
-    s = unicodedata.normalize('NFKC', name).strip()
+    s = _clean_chars(unicodedata.normalize('NFKC', name).strip())
     s = re.sub(r'^(?:起造人|起造)[:：\s]*', '', s)
     s = re.sub(r'\s+', '', s)
-    # 前面的案別代號：「(A1)向暘建設…」「A1怡華實業…」（純英文開頭的公司名如「JJ建設」不動）
-    s = re.sub(r'^(?:\([A-Za-z]{0,2}\d{0,2}\)|[A-Za-z]{1,2}\d{1,2})(?=[一-鿿])', '', s)
+    # 前面的案別代號：「(A1)向暘建設…」「A1怡華實業…」「(A1戶)」「(A1.A2)」「(2A1)」「(DE棟)」「A01.」
+    # 「【B7】」「(特2)」「(A1~A2)」「(A場)」「(A2)(A3)」「(A6):」「B戶信家建設…」「B長遠開發…」「戶:臻易開發…」
+    # （兩個英文字母開頭、後面沒數字的公司名如「JJ建設」不動）
+    s = re.sub(r'^(?:(?:[(\[【][A-Za-z0-9.,、\-~特]{1,12}[戶棟區場]?[)\]】])+:?|[A-Za-z]\d{0,3}戶?[.\-、:]?'
+               r'|[A-Za-z]{2}\d{1,3}戶?[.\-、:]?|戶:)(?=[一-鿿?])', '', s)
+    # 結尾沒收的括號（「財團法人私立長榮大學(」「臺南市政府文化局(」）
+    s = re.sub(r'[(\[【][^)\]】]*$', '', s)
     return s
+
+
+# 承造人欄的「沒有營造廠」寫法
+_SELF_BUILT = re.compile(r'自辦|自建|免承造|免營造|依法免|免設')
+
+
+def parse_contractor(raw: str | None) -> tuple[list[str], bool]:
+    """
+    承造人字串 → (營造廠名稱清單, 是否自辦／免承造人)
+    「開茂營造工程有限公司」→ (['開茂營造工程有限公司'], False)
+    「巨東土木包工業」→ (['巨東土木包工業'], False)
+    「自辦(依法免營造廠)」「免承造人」→ ([], True)
+    人名、電話等其他寫法 → ([], False)（不入庫）
+    """
+    s = unicodedata.normalize('NFKC', raw or '').strip()
+    if not s or s.lower() == 'nan':
+        return [], False
+    if _SELF_BUILT.search(s):
+        return [], True
+    companies, _individual = parse_builder(s)   # 自然人寫法直接丟掉，不記錄
+    return companies, False
 
 
 def parse_builder(raw: str | None) -> tuple[list[str], bool]:
@@ -84,7 +134,7 @@ def parse_builder(raw: str | None) -> tuple[list[str], bool]:
         return [], False
     companies: list[str] = []
     individual = False
-    for part in _SPLIT.split(str(raw)):
+    for part in _SPLIT.split(_clean_chars(unicodedata.normalize('NFKC', str(raw)))):
         part = part.strip()
         if not part:
             continue
@@ -94,8 +144,16 @@ def parse_builder(raw: str | None) -> tuple[list[str], bool]:
             if len(name) >= 4 and name not in companies:
                 companies.append(name)
             continue
-        org = clean_company_name(_REP_WORDS.sub('', part))
-        if _ORG_HINT.search(org) and len(org) >= 4:
+        pm = _PERSON_PAREN.match(part)
+        if pm and not _ORG_HINT.search(pm.group(1)):
+            # 「周○○(A)(國中企業行)」→ 括號內剩「A)(國中企業行)」，再去掉案別代號
+            part, individual = re.sub(r'^[A-Za-z0-9~\-]{1,6}[)）】][(（【]?', '', pm.group(2)), True
+        o = _N_PEOPLE.sub('', _REP_WORDS.sub('', part).strip())
+        if not re.search(r'[(\[【（]', o):
+            o = re.sub(r'[)\]】）]+$', '', o)          # 「靈武宮籌備處)」：前面的括號在上一段
+        o = _TEMPLE_NAME.sub(r'\1', _TITLE_WORDS.sub('', _COLON_NAME.sub('', o)))
+        org = clean_company_name(o)
+        if _ORG_HINT.search(org) and (len(org) >= 4 or (len(org) == 3 and _ORG3.search(org))):
             if org not in companies:
                 companies.append(org)
         elif re.search(r'[一-鿿]', part):
