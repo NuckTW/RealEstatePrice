@@ -229,7 +229,6 @@ def to_migration(r: dict) -> dict:
     ym = r['statistic_yyymm']
     in_by_city = {c: mf(r, f'in_{c}') for c in CITY_KEYS}
     out_by_city = {c: mf(r, f'out_{c}') for c in CITY_KEYS}
-    raw_keys = sorted({k[:-2] for k in r if k.endswith(('_m', '_f'))})
     return {
         'ym': ym, 'ym_date': roc_ym_to_date(ym), 'village_code': r['district_code'],
         'in_total': mf(r, 'in_total'), 'out_total': mf(r, 'out_total'),
@@ -238,7 +237,7 @@ def to_migration(r: dict) -> dict:
         'in_same_town': mf(r, 'in_migrants'), 'out_same_town': mf(r, 'out_migrants'),
         'in_foreign': mf(r, 'in_foreign'), 'out_foreign': mf(r, 'out_foreign'),
         'in_by_city': in_by_city, 'out_by_city': out_by_city,
-        'raw': {k: mf(r, k) for k in raw_keys},
+        # 原本還存一份 raw（全部原始欄位，約占 65 MB），網站沒用到；2026-12-10 為騰出免費方案空間移除
     }
 
 
