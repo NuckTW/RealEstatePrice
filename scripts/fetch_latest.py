@@ -6,6 +6,9 @@
                 （官方會回溯更新舊季檔：之後才發生的解約、補申報都會補進去；當季未發布時跳過）
   2. 前期批次  — DownloadHistory?type=history&fileName=YYYYMMDD（每10天一批，自動補缺）
   3. 本期     — Download?fileName=d_lvr_land_a/b.csv（最新10天）
+
+三個步驟都會順便匯入土地交易（交易標的＝土地 → land_transactions，見 land_import.py）。
+土地出錯只記在摘要，不影響房地資料的更新。
 """
 
 import io
@@ -27,6 +30,7 @@ from fetch_history import (
     recent_seasons, SYNC_STATS,
 )
 from fetch_buildcase import main as update_buildcase
+from land_import import process_land_season, process_land_frames, LAND_STATS
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env.local'))
 SUPABASE_URL = os.environ['NEXT_PUBLIC_SUPABASE_URL']
@@ -92,8 +96,8 @@ def read_tainan_csv(raw_bytes: bytes, is_presale: bool):
 
 # ── 下載函數 ──────────────────────────────────────────────────────
 
-def fetch_current_period(session: requests.Session) -> list:
-    """下載本期台南 CSV，回傳 [(DataFrame, is_presale), ...]。"""
+def fetch_current_period(session: requests.Session):
+    """下載本期台南 CSV，回傳 ([(DataFrame, is_presale), ...], 土地子表 DataFrame 或 None)。"""
     results = []
     for fname, is_presale in [('d_lvr_land_a.csv', False), ('d_lvr_land_b.csv', True)]:
         url = CURRENT_DL_URL.format(fname=fname)
@@ -106,33 +110,64 @@ def fetch_current_period(session: requests.Session) -> list:
                 results.append((df, is_presale))
         except Exception as e:
             print(f'  [警告] 本期 {fname} 下載失敗：{e}')
-    return results
+
+    df_land = None
+    try:
+        resp = session.get(CURRENT_DL_URL.format(fname='d_lvr_land_a_land.csv'), timeout=30)
+        if resp.status_code == 200 and len(resp.content) >= 500:
+            df_land = read_tainan_csv(resp.content, False)
+    except Exception as e:
+        print(f'  [警告] 本期土地子表下載失敗：{e}')
+    return results, df_land
 
 
-def fetch_history_batch(session: requests.Session, date_str: str) -> list:
-    """下載前期 ZIP，解壓取出台南 a/b 檔，回傳 [(DataFrame, is_presale), ...]。"""
+def fetch_history_batch(session: requests.Session, date_str: str):
+    """下載前期 ZIP，取出台南 a/b 主檔與土地子表，
+    回傳 ([(DataFrame, is_presale), ...], 土地子表 DataFrame 或 None)。
+
+    ZIP 裡同一份資料有 csv/txt/xml/xls 四種格式，另有 _build/_land/_park 子表，
+    所以檔名要精確比對（用「包含 d_lvr_land_a」會把子表和其他格式也當主檔讀）。"""
     url = HISTORY_DL_URL.format(date_str=date_str)
     try:
         resp = session.get(url, timeout=60)
         if resp.status_code != 200 or len(resp.content) < 500:
-            return []
+            return [], None
         zf = zipfile.ZipFile(io.BytesIO(resp.content))
-        results = []
+        results, df_land = [], None
         for name in zf.namelist():
-            lower = name.lower()
-            if 'd_lvr_land_a' in lower:
+            base = os.path.basename(name).lower()
+            if base == 'd_lvr_land_a_land.csv':
+                df_land = read_tainan_csv(zf.read(name), False)
+                continue
+            if base == 'd_lvr_land_a.csv':
                 is_presale = False
-            elif 'd_lvr_land_b' in lower:
+            elif base == 'd_lvr_land_b.csv':
                 is_presale = True
             else:
                 continue
             df = read_tainan_csv(zf.read(name), is_presale)
             if df is not None:
                 results.append((df, is_presale))
-        return results
+        return results, df_land
     except Exception as e:
         print(f'  [警告] 批次 {date_str} 下載失敗：{e}')
-        return []
+        return [], None
+
+
+def run_land(fn, label: str) -> int:
+    """跑土地匯入；出錯只記錄，不中斷房地更新。"""
+    try:
+        return fn() or 0
+    except Exception as e:
+        LAND_STATS['errors'] += 1
+        print(f'  [土地錯誤] {label}：{e}')
+        return 0
+
+
+def land_from_dfs(dfs: list, df_land, label: str) -> int:
+    """從已下載的 (DataFrame, is_presale) 裡挑出成屋主檔，搭配土地子表匯入土地。"""
+    df_a = next((df for df, is_presale in dfs if not is_presale), None)
+    return run_land(lambda: process_land_frames(df_a, df_land, label), label)
 
 
 def process_dfs(dfs: list, label: str):
@@ -168,9 +203,12 @@ def main():
     seasons = recent_seasons(ROLLING_SEASONS)
     print(f'\n[1/3] 季批次 {seasons[0]}～{seasons[-1]}（滾動重抓）')
     season_ins = season_skip = 0
+    land_season = 0
     for s in seasons:
         ins, skip = process_season(session, s)
         season_ins += ins; season_skip += skip
+        time.sleep(DELAY_SEC)
+        land_season += run_land(lambda: process_land_season(session, s), s)
         time.sleep(DELAY_SEC)
 
     # ── 2. 前期批次（補缺）──────────────────────────────────────
@@ -189,26 +227,29 @@ def main():
     print(f'  需補缺批次：{missing}')
 
     missing_ins = missing_skip = 0
+    land_new = 0
     for batch_date in missing:
         print(f'  ▶ 批次 {batch_date}', end='  ', flush=True)
-        dfs = fetch_history_batch(session, batch_date)
+        dfs, df_land = fetch_history_batch(session, batch_date)
         if not dfs:
             print('無資料')
         else:
             ins, skip = process_dfs(dfs, batch_date)
             missing_ins += ins; missing_skip += skip
             print(f'寫入 {ins} 筆，跳過 {skip} 筆')
+            land_new += land_from_dfs(dfs, df_land, f'批次 {batch_date}')
         time.sleep(DELAY_SEC)
 
     # ── 3. 本期（最新10天）──────────────────────────────────────
     print('\n[3/3] 本期下載（最新10天）')
     current_ins = current_skip = 0
-    dfs = fetch_current_period(session)
+    dfs, df_land = fetch_current_period(session)
     if not dfs:
         print('  本期無資料或下載失敗')
     else:
         current_ins, current_skip = process_dfs(dfs, 'current')
         print(f'  寫入 {current_ins} 筆，跳過 {current_skip} 筆')
+        land_new += land_from_dfs(dfs, df_land, '本期')
 
     # ── 4. 更新備查建案核准戶數 ────────────────────────────────
     print('\n[4/4] 備查建案（核准總戶數）')
@@ -229,6 +270,8 @@ def main():
         f'| 本期（最新10天） | {current_ins} 筆（跳過 {current_skip}）|',
         f'| 備查建案 | {buildcase_ins} 筆 |',
         f'| 刪除已解約預售件 | {SYNC_STATS["cancel_deleted"]} 筆 |',
+        f'| 土地交易（季檔覆寫／批次與本期新增） | {land_season} 筆／{land_new} 筆'
+        f'（地號 {LAND_STATS["parcels"]} 筆{"，⚠️ 失敗 " + str(LAND_STATS["errors"]) + " 次" if LAND_STATS["errors"] else ""}）|',
         f'| **本次新增合計** | **{total_ins} 筆** |',
         f'| 資料庫最新交易日期 | {final_date} |',
     ])
