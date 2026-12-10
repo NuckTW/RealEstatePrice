@@ -2,7 +2,8 @@
 月度更新腳本（每月 1日、11日、21日 由 GitHub Actions 觸發）
 
 更新策略（依序執行）：
-  1. 季批次   — DownloadSeason?season=115S2（季末才有，無資料時跳過）
+  1. 季批次   — DownloadSeason?season=…，滾動重抓最近 ROLLING_SEASONS 季＋當季
+                （官方會回溯更新舊季檔：之後才發生的解約、補申報都會補進去；當季未發布時跳過）
   2. 前期批次  — DownloadHistory?type=history&fileName=YYYYMMDD（每10天一批，自動補缺）
   3. 本期     — Download?fileName=d_lvr_land_a/b.csv（最新10天）
 """
@@ -23,6 +24,7 @@ from supabase import create_client
 sys.path.insert(0, os.path.dirname(__file__))
 from fetch_history import (
     make_session, process_season, process_df_auto_season, log_scrape,
+    recent_seasons, SYNC_STATS,
 )
 from fetch_buildcase import main as update_buildcase
 
@@ -35,6 +37,7 @@ HISTORY_LIST_URL  = 'https://plvr.land.moi.gov.tw/DownloadHistory_ajax_list'
 HISTORY_DL_URL    = 'https://plvr.land.moi.gov.tw/DownloadHistory?type=history&fileName={date_str}'
 CURRENT_DL_URL    = 'https://plvr.land.moi.gov.tw/Download?fileName={fname}'
 DELAY_SEC         = 2.0
+ROLLING_SEASONS   = 4     # 每次重抓最近幾季的季檔（實測解約最晚約在簽約後半年才補登）
 
 
 # ── 工具 ──────────────────────────────────────────────────────────
@@ -161,9 +164,14 @@ def main():
 
     session = make_session()
 
-    # ── 1. 嘗試季批次 ────────────────────────────────────────────
-    print(f'\n[1/3] 季批次 {season}')
-    season_ins, season_skip = process_season(session, season)
+    # ── 1. 季批次：滾動重抓最近幾季（補解約、補申報）──────────────
+    seasons = recent_seasons(ROLLING_SEASONS)
+    print(f'\n[1/3] 季批次 {seasons[0]}～{seasons[-1]}（滾動重抓）')
+    season_ins = season_skip = 0
+    for s in seasons:
+        ins, skip = process_season(session, s)
+        season_ins += ins; season_skip += skip
+        time.sleep(DELAY_SEC)
 
     # ── 2. 前期批次（補缺）──────────────────────────────────────
     print('\n[2/3] 前期批次補缺')
@@ -216,11 +224,12 @@ def main():
         '',
         '| 項目 | 筆數 |',
         '|---|---|',
-        f'| 季批次 {season} | {season_ins} 筆（跳過 {season_skip}）|',
+        f'| 季批次 {seasons[0]}～{seasons[-1]}（滾動重抓） | {season_ins} 筆（已存在 {season_skip}）|',
         f'| 前期補缺（{len(missing)} 批） | {missing_ins} 筆（跳過 {missing_skip}）|',
         f'| 本期（最新10天） | {current_ins} 筆（跳過 {current_skip}）|',
         f'| 備查建案 | {buildcase_ins} 筆 |',
-        f'| **本次新增/更新合計** | **{total_ins} 筆** |',
+        f'| 刪除已解約預售件 | {SYNC_STATS["cancel_deleted"]} 筆 |',
+        f'| **本次新增合計** | **{total_ins} 筆** |',
         f'| 資料庫最新交易日期 | {final_date} |',
     ])
 
