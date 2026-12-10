@@ -1,8 +1,9 @@
-/** 一級導覽（改版後 8 項收成 4 項；AI 問答改成抽屜，不佔導覽） */
+/** 一級導覽（改版後 8 項收成 4 項，之後加了土地；AI 問答改成抽屜，不佔導覽） */
 export const NAV_ITEMS = [
   { href: '/',                 label: '行情地圖', short: '地圖', icon: '◉' },
   { href: '/market',           label: '市場',     short: '市場', icon: '▤' },
   { href: '/projects',         label: '建案',     short: '建案', icon: '▦' },
+  { href: '/land',             label: '土地',     short: '土地', icon: '▧' },
   { href: '/potential-buyers', label: '客群',     short: '客群', icon: '◐' },
 ] as const
 
