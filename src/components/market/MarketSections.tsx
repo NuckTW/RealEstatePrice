@@ -6,8 +6,10 @@ import PriceIndexPanel from '@/components/PriceIndexPanel'
 import SupplyPanel from '@/components/SupplyPanel'
 import { useGlobalFilters } from '@/hooks/useGlobalFilters'
 import MarketOverview from './MarketOverview'
+import MarketQuarterly from './MarketQuarterly'
 
 const SECTIONS = [
+  { id: 'summary',  label: '總覽',     desc: '全市住宅、季粒度（不受篩選列影響）：成屋 vs 預售的量、價、同口徑價差與型態組成' },
   { id: 'overview', label: '概況',     desc: '依篩選列條件：KPI、量價走勢、分布統計、逐筆明細' },
   { id: 'trend',    label: '趨勢比較', desc: '多行政區並列比較單價、總價、面積、車位、交易量（以篩選列的期間與行政區為起點，可在下方另外調整）' },
   { id: 'index',    label: '價格指數', desc: '全市／建物型態／行政區住宅價格指數（基期 110 年 1 月 = 100）' },
@@ -32,7 +34,7 @@ function Section({ id, title, desc, children }: { id: string; title: string; des
  */
 export default function MarketSections() {
   const { filters } = useGlobalFilters()
-  const [active, setActive] = useState<string>('overview')
+  const [active, setActive] = useState<string>('summary')
 
   // 從舊網址導過來（/market#trend 等）：內容是 client 端渲染，瀏覽器原生的錨點捲動會落空，補捲一次
   useEffect(() => {
@@ -67,6 +69,7 @@ export default function MarketSections() {
       </nav>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 40, paddingTop: 12 }}>
+        <Section {...sec('summary')}><MarketQuarterly /></Section>
         <Section {...sec('overview')}><MarketOverview /></Section>
         <Section {...sec('trend')}>
           <div style={{ margin: '0 -20px' }}>
