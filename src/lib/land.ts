@@ -59,6 +59,12 @@ export function isZoneClass(v: string | null | undefined): v is ZoneClass {
 
 export const SQM_PER_PING = 3.3058
 
+/**
+ * 行情口徑的最小面積（坪）：未滿 10 坪多半是鄰地合併、畸零小塊或巷道邊角，
+ * 單價極端（近 4 季住宅區未滿 10 坪的件 P25–P75 約 6–27 萬/坪），不代表一般建地行情
+ */
+export const MIN_SCOPE_PING = 10
+
 /** 開發商常用的基地規模分級：零星／透天危老、中型大樓、大基地 */
 export const SIZE_BANDS = [
   { id: 's',  label: '< 100 坪',       min: 0,   max: 100 },
