@@ -6,13 +6,14 @@
  *   - 特殊關係、共有土地買賣、政府協議價購、債務抵償
  *   - 公設保留地（備註）與道路／公共設施用地（分區）：多半是容積移轉或既成巷道
  *   - 政府機關標讓售、承購、地清標售：官方沒分開「標售」與「讓售」，讓售常遠低於市價
+ *   - 未滿 10 坪（MIN_SCOPE_PING）：鄰地合併、畸零小塊、巷道邊角，單價極端
  * 獵地清單與地段行情可切換「全部交易」，每筆標出被排除的原因（lib/land.ts 的 NOTE_TAGS）。
  *
  * 單位：地坪單價＝unit_price_sqm × 3.3058 / 10000（萬/坪）；面積換坪÷3.3058。
  */
 import { cachedQuery, type Row } from './client'
 import { escapeSqlString } from '@/lib/filters'
-import { SQM_PER_PING } from '@/lib/land'
+import { SQM_PER_PING, MIN_SCOPE_PING } from '@/lib/land'
 
 /** 季序列起點：土地從 108S3 季檔起入庫，2019 年的季度不完整 */
 export const LAND_START = '2020-01-01'
@@ -45,7 +46,7 @@ const EXCLUDED_NOTES_RE = '(特殊關係|共有土地|協議價購|債權債務|
 /** 行情口徑（布林運算式），見檔頭 */
 export const LAND_SCOPE_SQL = (p = '') => `(
   ${p}share_type = '全筆'
-  AND ${p}unit_price_sqm > 0 AND ${p}total_price > 0 AND ${p}land_area_sqm > 0
+  AND ${p}unit_price_sqm > 0 AND ${p}total_price > 0 AND ${p}land_area_sqm >= ${MIN_SCOPE_PING * SQM_PER_PING}
   AND (${ZONE_CLASS_SQL(p)}) <> 'pub'
   AND COALESCE(${p}notes, '') !~ '${EXCLUDED_NOTES_RE}'
 )`
