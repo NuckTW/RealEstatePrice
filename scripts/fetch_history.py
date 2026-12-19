@@ -243,15 +243,22 @@ def move_cancelled(df_cancel: pd.DataFrame, season: str = None) -> dict:
 
 def split_df(df: pd.DataFrame, is_presale: bool):
     """只留含建物的交易；預售另外拆出已解約的列。回傳 (要寫入的 df, 解約列 df)。
-    113S1 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。"""
+    113S1 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。
+
+    「部分解約」（例如一約多車位只退其中一個）合約本身仍有效，留在成交表、不搬；
+    只有「全部解約」才搬到解約表。兩邊都只收含建物的交易，口徑一致。"""
     df = df.rename(columns=lambda c: str(c).strip())
-    cancelled = df.iloc[0:0]
-    if is_presale and '解約情形' in df.columns:
-        flag = df['解約情形'].fillna('').str.strip() != ''
-        cancelled = df[flag]
-        df = df[~flag]
     if '交易標的' in df.columns:
         df = df[df['交易標的'].str.contains('建物', na=False)]
+    cancelled = df.iloc[0:0]
+    if is_presale and '解約情形' in df.columns:
+        note = df['解約情形'].fillna('').astype(str).str.strip()
+        partial = note.str.contains('部分解約')
+        if partial.any():
+            print(f'（部分解約 {int(partial.sum())} 筆留在成交表）', end=' ', flush=True)
+        flag = (note != '') & ~partial
+        cancelled = df[flag]
+        df = df[~flag]
     return df, cancelled
 
 
