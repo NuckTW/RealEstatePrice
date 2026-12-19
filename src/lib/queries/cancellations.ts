@@ -152,3 +152,79 @@ export function fetchCancelMarkers(where: string): Promise<Row[]> {
     GROUP BY bl.location_key, bl.lat, bl.lon
   `)
 }
+
+/**
+ * 全部解約件＋再售配對（解約名單總表、市場頁解約段落共用）。
+ * 先把同建案的預售成交接起來再比對戶別（hash join），不用逐筆 LATERAL，213 筆約 2 秒、快取 1 小時。
+ */
+export function fetchCancellationList(): Promise<Row[]> {
+  return cachedQuery(`
+    WITH c AS (
+      SELECT c.*, ${projectKey('c')} AS pkey, ${unitKeySql('c')} AS ukey
+      FROM presale_cancellations c
+    ),
+    r AS (
+      SELECT DISTINCT ON (c.serial_number)
+             c.serial_number, t.transaction_date, t.unit_price_sqm, t.total_price
+      FROM c
+      JOIN transactions t
+        ON t.is_presale AND t.district = c.district
+       AND ${projectKey('t')} = c.pkey
+       AND ${unitKeySql('t')} = c.ukey
+       AND t.transaction_date >= c.transaction_date
+       AND t.unit_price_sqm > 0
+      ORDER BY c.serial_number, t.transaction_date
+    )
+    SELECT
+      c.serial_number,
+      c.district,
+      btrim(c.project_name)                                               AS project_name,
+      c.building_type,
+      to_char(c.transaction_date, 'YYYY-MM-DD')                           AS transaction_date,
+      to_char(c.cancel_date, 'YYYY-MM-DD')                                AS cancel_date,
+      (c.cancel_date - c.transaction_date)                                AS hold_days,
+      c.unit_number,
+      c.floor,
+      c.total_floors,
+      COALESCE(c.rooms, 0)                                                AS rooms,
+      ROUND((NULLIF(c.building_area_sqm,0) * 0.3025)::numeric, 1)        AS area,
+      ROUND((NULLIF(c.unit_price_sqm,0) * 3.3058 / 10000)::numeric, 1)   AS unit_price,
+      ROUND(c.total_price / 10000)::int                                   AS total_price,
+      c.cancel_note,
+      to_char(r.transaction_date, 'YYYY-MM-DD')                           AS resale_date,
+      ROUND((r.unit_price_sqm * 3.3058 / 10000)::numeric, 1)             AS resale_unit_price,
+      ROUND(r.total_price / 10000)::int                                   AS resale_total_price,
+      CASE WHEN r.unit_price_sqm > 0 AND c.unit_price_sqm > 0
+        THEN ROUND(((r.unit_price_sqm / c.unit_price_sqm - 1) * 100)::numeric, 1) END AS resale_diff_pct
+    FROM c
+    LEFT JOIN r USING (serial_number)
+    ORDER BY c.cancel_date DESC NULLS LAST, c.transaction_date DESC
+  `)
+}
+
+/**
+ * 依行政區 × 簽約季的簽約件數與後來解約的件數（CANCEL_DATA_FROM 以後簽約）。
+ * 這裡用「件」（一份合約一件）：每份合約只會出現一次（原約在解約表、再售那份在成交表），不會重複。
+ * last_date：該組最晚的簽約日，前端拿來判斷資料到哪一天。
+ */
+export function fetchSignedByDistrictQuarter(): Promise<Row[]> {
+  return cachedQuery(`
+    WITH s AS (
+      SELECT t.district, t.transaction_date, false AS cancelled
+      FROM transactions t
+      WHERE t.is_presale AND t.total_price > 0 AND t.building_area_sqm > 0
+        AND t.transaction_date >= '${CANCEL_DATA_FROM}'
+      UNION ALL
+      SELECT c.district, c.transaction_date, true
+      FROM presale_cancellations c
+      WHERE c.transaction_date >= '${CANCEL_DATA_FROM}'
+    )
+    SELECT district,
+           to_char(date_trunc('quarter', transaction_date), 'YYYY"Q"Q') AS q,
+           count(*)::int                               AS signed,
+           count(*) FILTER (WHERE cancelled)::int      AS cancels,
+           to_char(max(transaction_date), 'YYYY-MM-DD') AS last_date
+    FROM s
+    GROUP BY 1, 2
+  `)
+}

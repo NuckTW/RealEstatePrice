@@ -165,7 +165,12 @@ export default function ProjectsPanel() {
     <div style={{ maxWidth: 1400, margin: '0 auto', paddingLeft: 'max(20px, env(safe-area-inset-left, 0px))', paddingRight: 'max(20px, env(safe-area-inset-right, 0px))', paddingBottom: compare.length ? 120 : 40 }}>
       <div style={{ padding: '20px 0 12px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)' }}>建案</h1>
+          <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)', display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+            建案
+            <Link href="/projects/cancellations" style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--weight-semibold)', color: 'var(--negative)', textDecoration: 'none' }}>
+              預售解約名單 →
+            </Link>
+          </h1>
           <p style={{ margin: '2px 0 0', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
             各案完整銷售期的中位數（不受篩選列期間影響，其他篩選條件有效）。勾選最多 {MAX_COMPARE} 案放進比較籃。
           </p>
@@ -269,7 +274,7 @@ export default function ProjectsPanel() {
 
       {/* 解約欄的口徑與資料限制 */}
       <p style={{ margin: '10px 0 0', fontSize: 'var(--text-3xs)', color: 'var(--text-faint)', lineHeight: 1.6 }}>
-        {CANCEL_RATE_NOTE}標 * 的建案在那之前就開賣，比率只涵蓋之後的銷售。解約不受篩選列影響，點建案名稱可看逐筆解約與再售價差。
+        {CANCEL_RATE_NOTE}標 * 的建案在那之前就開賣，比率只涵蓋之後的銷售。解約不受篩選列影響，點建案名稱可看逐筆解約與再售價差；全部解約件見<Link href="/projects/cancellations" style={{ color: 'var(--accent-tint)', textDecoration: 'none', margin: '0 2px' }}>預售解約名單</Link>。
         {gapNote(res?.cancelMeta?.gaps) && <><br />⚠ {gapNote(res?.cancelMeta?.gaps)}</>}
       </p>
 
