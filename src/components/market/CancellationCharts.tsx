@@ -6,6 +6,7 @@ import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea,
 } from 'recharts'
 import { useCssPx } from '@/hooks/useCssPx'
+import { CANCEL_TIMING_NOTE } from '@/lib/cancellation'
 import { quarterLabel } from '@/lib/quarterly'
 
 /** 依解約日的一季 */
@@ -154,9 +155,8 @@ export default function CancellationCharts({ byCancel, bySign, recentFrom, gapNo
           </div>
         }
         foot={<>
-          解約率是下限：官方舊季檔的解約紀錄大多停在 114/09，之後才發生的解約可能不會補揭露。
-          {recentFrom && <> {quarterLabel(recentFrom)} 以後簽約的合約，約半年後的解約高峰落在官方空窗或還沒到，畫虛線。</>}
-          112Q4 只含 11/11 以後簽約的合約，數字也偏低，同樣畫虛線。
+          {CANCEL_TIMING_NOTE}
+          {recentFrom && <> {quarterLabel(recentFrom)} 以後簽約的合約還沒走到解約高峰，畫虛線。</>}
         </>}
       >
         <div style={{ height: 240 }}>
