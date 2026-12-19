@@ -16,13 +16,14 @@
   python3 scripts/import_live_cancellations.py data/lvr_live_cancellations/*.json --apply --resolve 報表.csv
 
 配對規則（官網沒有開放資料的編號，只能用欄位比）：
-  行政區＋簽約日＋總價（元，官網是精確值）先撈候選，再用棟號、樓層、面積消歧；
-  一筆官網資料最多對一筆成交，一筆成交也只能被一筆官網資料認領。
+  行政區＋簽約日＋總價（元，官網是精確值）先撈候選；棟號或樓層和官網明確不同的是別戶，直接排除
+  （庫裡棟號空白不算衝突），剩下的再用棟號、樓層、面積消歧。
+  一筆官網資料最多對一筆成交，一筆成交也只能被一筆官網資料認領；解約表的認領依分數高低，和清單順序無關。
   - already  ：解約表已有（重複匯入不會重複搬）
-  - unique   ：成交表裡唯一命中，且棟號一致（--apply 會搬）
-  - check    ：唯一候選但棟號對不上，要人工確認（不會自動搬）
-  - ambiguous：多筆候選分不出來（透天同價常見），要人工指定
-  - missing  ：庫裡完全找不到（可能是揭露前就解約被舊排程刪掉，或匯入時被過濾），先不處理
+  - unique   ：成交表裡唯一命中（--apply 會搬）
+  - ambiguous：多筆候選分不出來（透天同價、重複申報常見），要人工指定
+  - missing  ：庫裡找不到（多半是揭露前就解約、開放資料根本沒有），先不處理；
+               備註「同日同價只有不同戶」= 同一天同價還有別戶成交，那戶在官網是有效成交，不能搬
   - partial  ：「部分解約」合約仍有效，不搬
 
 搬移走資料庫函式 move_presale_cancellations()：同一個交易內寫入解約表、刪掉成交表那筆，
@@ -191,61 +192,79 @@ def score(o: dict, c: dict) -> dict:
             'pts': unit_ok * 4 + floor_ok * 2 + area_ok * 1}
 
 
-def match(official: list, tx_idx: dict, cx_idx: dict) -> list:
-    claimed_cx, claimed_tx = set(), set()
-    results = []
+def contradicts(o: dict, c: dict) -> bool:
+    """棟號或樓層和官網明確不同 = 不同戶，不能當候選。
+    棟號只到「A棟3號」這層，同一個號不同樓層是不同戶；庫裡空白或解析不出來的不算衝突（部分批次檔沒帶棟號）。
+    實例：陶喜琢悅 112/06/28、達麗平實薈‧厚森 115/09/29 都是同日同價賣了兩戶，
+    其中一戶在揭露前就解約（開放資料沒有），庫裡剩下的那戶在官網是有效成交。"""
+    cu = norm_unit(c.get('unit_number'))
+    if o['unit'] and cu and cu != o['unit']:
+        return True
+    cf = cn_floor_to_int(c.get('floor'))
+    return o['floor'] is not None and cf is not None and cf != o['floor']
 
-    # 第一輪：解約表已有的（冪等）、部分解約
-    pending = []
-    for o in official:
-        res = {'o': o, 'status': None, 'serial': '', 'cands': [], 'note': ''}
-        results.append(res)
-        if o['partial']:
+
+def match(official: list, tx_idx: dict, cx_idx: dict) -> list:
+    results = [{'o': o, 'status': None, 'serial': '', 'cands': [], 'note': ''} for o in official]
+    for res in results:
+        if res['o']['partial']:
             res['status'], res['note'] = 'partial', '部分解約，合約仍有效'
+
+    def compatible(o, idx):
+        """同區、同簽約日、同總價，且棟號樓層不衝突的候選；另回傳被排除的不同戶"""
+        same = idx.get((o['district'], o['sign'], o['tp']), [])
+        ok = [c for c in same if not contradicts(o, c)]
+        return ok, [c for c in same if contradicts(o, c)]
+
+    # 第一輪：解約表已有的（冪等）。依吻合分數由高到低分配，結果和官網清單順序無關
+    pairs = []
+    for i, res in enumerate(results):
+        if res['status']:
             continue
-        cands = [c for c in cx_idx.get((o['district'], o['sign'], o['tp']), []) if c['serial_number'] not in claimed_cx]
-        if cands:
-            best = max(cands, key=lambda c: score(o, c)['pts'])
-            claimed_cx.add(best['serial_number'])
-            res['status'], res['serial'] = 'already', best['serial_number']
+        for c in compatible(res['o'], cx_idx)[0]:
+            pairs.append((score(res['o'], c)['pts'], i, c['serial_number']))
+    claimed_cx = set()
+    for _, i, serial in sorted(pairs, key=lambda x: -x[0]):
+        if results[i]['status'] or serial in claimed_cx:
             continue
-        pending.append(res)
+        claimed_cx.add(serial)
+        results[i]['status'], results[i]['serial'] = 'already', serial
 
     # 第二輪：成交表候選。先處理候選少的，讓唯一命中先認領，剩下的再消歧
-    def cands_of(res):
-        o = res['o']
-        return [c for c in tx_idx.get((o['district'], o['sign'], o['tp']), []) if c['serial_number'] not in claimed_tx]
+    claimed_tx = set()
+    pending = [r for r in results if not r['status']]
 
-    pending.sort(key=lambda r: len(cands_of(r)))
+    def cands_of(res):
+        ok, other = compatible(res['o'], tx_idx)
+        return [c for c in ok if c['serial_number'] not in claimed_tx], other
+
+    pending.sort(key=lambda r: len(cands_of(r)[0]))
     for res in pending:
         o = res['o']
-        cands = cands_of(res)
+        cands, other = cands_of(res)
         res['cands'] = cands
         if not cands:
             res['status'] = 'missing'
+            if other:
+                res['note'] = '同日同價只有不同戶：' + '、'.join(
+                    f'{c.get("unit_number") or ""} {c.get("floor") or ""}'.strip() for c in other)
             continue
         scored = sorted(((score(o, c), c) for c in cands), key=lambda x: -x[0]['pts'])
         top_pts = scored[0][0]['pts']
         tops = [x for x in scored if x[0]['pts'] == top_pts]
-        s, c = tops[0]
-        # 棟號一致才算唯一命中；庫裡棟號空白（部分批次檔沒帶）不算衝突，但官網有樓層時樓層要對得上
-        cand_unit_blank = not norm_unit(c.get('unit_number'))
-        unit_fine = s['unit'] or not o['unit'] or (cand_unit_blank and (s['floor'] or o['floor'] is None))
-        if len(tops) == 1 and unit_fine:
-            res['status'], res['serial'] = 'unique', c['serial_number']
-            claimed_tx.add(c['serial_number'])
-            notes = []
-            if cand_unit_blank:
-                notes.append('庫裡棟號空白')
-            if not s['floor'] or not s['area']:
-                notes.append(f'樓層{"✓" if s["floor"] else "✗"} 面積{"✓" if s["area"] else "✗"}')
-            res['note'] = '；'.join(notes)
-        elif len(tops) == 1:
-            res['status'], res['serial'] = 'check', c['serial_number']
-            res['note'] = f'唯一候選但棟號不同：庫裡 {c.get("unit_number")} {c.get("floor")}'
-        else:
+        if len(tops) > 1:
             res['status'] = 'ambiguous'
             res['note'] = f'{len(tops)} 筆同分候選'
+            continue
+        s, c = tops[0]
+        res['status'], res['serial'] = 'unique', c['serial_number']
+        claimed_tx.add(c['serial_number'])
+        notes = []
+        if not norm_unit(c.get('unit_number')):
+            notes.append('庫裡棟號空白')
+        if not s['floor'] or not s['area']:
+            notes.append(f'樓層{"✓" if s["floor"] else "?"} 面積{"✓" if s["area"] else "✗"}')
+        res['note'] = '；'.join(notes)
     return results
 
 
@@ -261,7 +280,7 @@ def write_report(results: list, path: str):
             cands = '; '.join(
                 f'{c["serial_number"]} {c.get("project_name") or ""} {c.get("unit_number") or ""} '
                 f'{c.get("floor") or ""} {round(float(c["building_area_sqm"]) * 0.3025, 2) if c.get("building_area_sqm") else ""}坪'
-                for c in r['cands']) if r['status'] in ('ambiguous', 'check') else ''
+                for c in r['cands']) if r['status'] == 'ambiguous' else ''
             w.writerow([r['status'], o['district'], o['sign'], round(o['tp'] / 10000), o['project'], o['unit_raw'],
                         o['floor_raw'], o['area'], o['cancel_date'], o['cancel_note'], r['serial'], r['note'],
                         cands, '', o['key']])
@@ -332,9 +351,9 @@ def main():
     count = defaultdict(int)
     for r in results:
         count[r['status']] += 1
-    label = {'already': '解約表已有', 'unique': '成交表唯一命中（會搬）', 'check': '棟號不符待確認',
+    label = {'already': '解約表已有', 'unique': '成交表唯一命中（會搬）',
              'ambiguous': '多筆候選待指定', 'missing': '庫裡找不到', 'partial': '部分解約（不搬）'}
-    for k in ('already', 'unique', 'check', 'ambiguous', 'missing', 'partial'):
+    for k in ('already', 'unique', 'ambiguous', 'missing', 'partial'):
         print(f'  {label[k]:<16} {count[k]:>5} 筆')
     print(f'報表：{os.path.abspath(args.report)}')
 
@@ -347,7 +366,8 @@ def main():
     used = {s for _, s in to_move}
     for r in results:
         s = resolved.get(r['o']['key'])
-        if s and r['status'] in ('ambiguous', 'check') and s not in used:
+        # 只接受報表裡列出的候選，避免手誤填到別戶
+        if s and r['status'] == 'ambiguous' and s in {c['serial_number'] for c in r['cands']} and s not in used:
             to_move.append((r['o'], s))
             used.add(s)
     if not to_move:
