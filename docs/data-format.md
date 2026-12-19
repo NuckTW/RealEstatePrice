@@ -85,7 +85,7 @@
 | 28 | 編號 | `serial_number` | |
 | **29** | **建案名稱** | `project_name` | **預售獨有**，如「府居柏金」 |
 | **30** | **棟及號** | — | **預售獨有**，如「A棟6號」，未入庫 |
-| **31** | **解約情形** | `presale_cancellations.cancel_note`／`cancel_date` | **預售獨有**，113S1 起才有（格式「1140722全部解約」）；有值的記錄不進 `transactions`，改存（或從 `transactions` 搬到）`presale_cancellations`；「部分解約」合約仍有效，留在 `transactions` |
+| **31** | **解約情形** | `presale_cancellations.cancel_note`／`cancel_date` | **預售獨有**，112S3 起才有（格式「1140722全部解約」）；有值的記錄不進 `transactions`，改存（或從 `transactions` 搬到）`presale_cancellations`；「部分解約」合約仍有效，留在 `transactions` |
 
 > **預售屋沒有的欄位（→ 公設比無法計算）：**
 > 主建物面積、附屬建物面積、陽台面積、電梯
@@ -110,4 +110,6 @@
 > **⚠️ 開放資料會漏標解約（2026-12-19 實測）：** 舊季檔不會持續補上後來才發生的解約（官方約 2025-09 重產過一次後就停了），
 > 10 天批次檔也只帶揭露前就解約的件。官網即時查詢（lvr.land.moi.gov.tw，進階條件「預售屋解約註記」）才是解約的真實狀態，
 > 臺南 114/1～115/11 簽約的解約件官網 144 筆、開放資料只有 33 筆。要靠官網匯出另外補：官網結果頁執行 `scripts/lvr_export_cancellations.js` 匯出 JSON → `scripts/import_live_cancellations.py` 配對搬移（預設試算，`--apply` 才寫入；官網來源的 `cancel_source_season` 留空，搬移紀錄存在 `data/lvr_live_cancellations/applied_*.csv`）。
+> 開放資料根本沒有的解約件（多半是揭露前就解約，或 110 年舊季檔重製時被拿掉）用 `--apply --insert-missing` 以官網欄位補寫：編號是 `LIVE` 開頭的 19 碼暫代編號（官網鍵值雜湊，重跑不會重複），土地面積、主建物／附屬／陽台面積、完工年月留空，備註標「官網即時查詢補入」。排程之後若在季檔或批次檔遇到同一戶的正式解約紀錄，`fetch_history.move_cancelled` 會刪掉暫代件；正式紀錄若以未解約出現在成交表，下次匯入會列為 `replace`。
+> 開放資料偶爾「鄉鎮市區」空白（例：清景麟夢公園、艾美新時代），`parse_row` 會從地址補回行政區。
 

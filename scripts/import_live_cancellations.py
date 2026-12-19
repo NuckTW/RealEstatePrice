@@ -15,6 +15,9 @@
   python3 scripts/import_live_cancellations.py data/lvr_live_cancellations/*.json --apply
   python3 scripts/import_live_cancellations.py data/lvr_live_cancellations/*.json --apply --resolve 報表.csv
 
+  # 3. 庫裡找不到的（開放資料根本沒有）也用官網欄位補進解約表
+  python3 scripts/import_live_cancellations.py data/lvr_live_cancellations/*.json --apply --insert-missing
+
 配對規則（官網沒有開放資料的編號，只能用欄位比）：
   行政區＋簽約日＋總價（元，官網是精確值）先撈候選；棟號或樓層和官網明確不同的是別戶，直接排除
   （庫裡棟號空白不算衝突），剩下的再用棟號、樓層、面積消歧。
@@ -22,9 +25,16 @@
   - already  ：解約表已有（重複匯入不會重複搬）
   - unique   ：成交表裡唯一命中（--apply 會搬）
   - ambiguous：多筆候選分不出來（透天同價、重複申報常見），要人工指定
-  - missing  ：庫裡找不到（多半是揭露前就解約、開放資料根本沒有），先不處理；
+  - missing  ：庫裡找不到（多半是揭露前就解約、開放資料根本沒有）；加 --insert-missing 才補寫；
                備註「同日同價只有不同戶」= 同一天同價還有別戶成交，那戶在官網是有效成交，不能搬
+  - replace  ：解約表裡是官網補寫的暫代件（LIVE 開頭），成交表後來出現同一戶的正式紀錄 → 搬正式那筆、刪暫代件
   - partial  ：「部分解約」合約仍有效，不搬
+
+官網補寫的件（--insert-missing）：開放資料沒有編號，用官網鍵值雜湊成「LIVE」開頭的 19 碼暫代編號（同一筆每次算出來一樣，
+重跑不會重複寫入）。欄位取自官網：總價、車位價（萬→元）、面積（坪→㎡）、單價、型態、建材、用途、格局、樓層、地址；
+土地面積、主建物／附屬／陽台面積、完工年月等官網沒有的欄位留空，備註標「官網即時查詢補入」。
+之後排程在季檔或批次檔遇到同一戶的正式解約紀錄，fetch_history.move_cancelled 會刪掉暫代件；
+正式紀錄若以「未解約」出現在成交表，下次執行本腳本會列為 replace。
 
 搬移走資料庫函式 move_presale_cancellations()：同一個交易內寫入解約表、刪掉成交表那筆，
 保留成交表那筆的所有欄位（含人工回填的總樓層、建案名修正、棟號）。
@@ -33,6 +43,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
@@ -41,14 +52,17 @@ from collections import defaultdict
 from datetime import date, datetime
 
 sys.path.insert(0, os.path.dirname(__file__))
-from fetch_history import supabase, _retry  # noqa: E402
+from fetch_history import (  # noqa: E402
+    supabase, _retry, get_season_from_iso, LIVE_PREFIX, norm_unit, cn_floor_to_int,
+)
 
 PAGE = 1000          # PostgREST 單次最多回傳筆數
 RPC_CHUNK = 100      # 每次呼叫搬移函式的筆數
 AREA_TOL_PING = 0.06 # 面積比對容差（坪）
 LOG_DIR = os.path.join(os.path.dirname(__file__), '..', 'data', 'lvr_live_cancellations')
 
-CN_DIGIT = {'零': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+CN_NUM = '零一二三四五六七八九'
+LIVE_NOTE = '官網即時查詢補入（開放資料無此筆）'
 
 
 # ---------------------------------------------------------------- 欄位正規化
@@ -65,34 +79,13 @@ def roc_to_iso(s: str):
         return None
 
 
-def norm_unit(s) -> str:
-    """棟及號正規化：去空白（含全形）、轉大寫"""
-    return re.sub(r'[\s\u3000]', '', str(s or '')).upper()
-
-
-def cn_floor_to_int(s: str):
-    """「十一層」→ 11；「全」「全部」→ '全'；解析不了回傳 None"""
-    s = (s or '').strip()
-    if not s:
-        return None
-    if s.startswith('全'):
-        return '全'
-    s = s.replace('層', '')
-    if s.isdigit():
-        return int(s)
-    total, num = 0, 0
-    for ch in s:
-        if ch in CN_DIGIT:
-            num = CN_DIGIT[ch]
-        elif ch == '十':
-            total += (num or 1) * 10
-            num = 0
-        elif ch == '百':
-            total += (num or 1) * 100
-            num = 0
-        else:
-            return None
-    return total + num or None
+def int_to_cn_floor(n: int) -> str:
+    """11 → 「十一層」、20 → 「二十層」、1 → 「一層」，和開放資料「移轉層次」同寫法（只處理 1～99）"""
+    if not 1 <= n <= 99:
+        return str(n)
+    tens, ones = divmod(n, 10)
+    head = '' if tens == 0 else ('十' if tens == 1 else CN_NUM[tens] + '十')
+    return head + (CN_NUM[ones] if ones else '') + '層'
 
 
 def official_floor(f: str):
@@ -136,6 +129,7 @@ def load_official(paths: list) -> list:
                 'area':        float(r['s']) if str(r.get('s') or '').replace('.', '', 1).isdigit() else None,
                 'address':     r.get('a') or '',
                 'file':        os.path.basename(p),
+                'raw':         r,
             }
             if not (o['district'] and o['sign'] and o['tp'] and o['cancel_date']):
                 print(f'  ⚠️ 略過欄位不全的資料：{r.get("a")} {r.get("e")} {r.get("bn")} {r.get("bu")}')
@@ -265,7 +259,93 @@ def match(official: list, tx_idx: dict, cx_idx: dict) -> list:
         if not s['floor'] or not s['area']:
             notes.append(f'樓層{"✓" if s["floor"] else "?"} 面積{"✓" if s["area"] else "✗"}')
         res['note'] = '；'.join(notes)
+
+    # 第三輪：解約表認領到的是官網補寫的暫代件，但成交表後來出現同一戶的正式紀錄 → 換成正式那筆
+    for res in results:
+        if res['status'] != 'already' or not res['serial'].startswith(LIVE_PREFIX):
+            continue
+        cands = cands_of(res)[0]
+        if not cands:
+            continue
+        scored = sorted(((score(res['o'], c)['pts'], c) for c in cands), key=lambda x: -x[0])
+        if len(scored) > 1 and scored[0][0] == scored[1][0]:
+            res['note'] = f'暫代件 {res["serial"]}：成交表有 {len(scored)} 筆同分候選，請人工確認'
+            continue
+        c = scored[0][1]
+        claimed_tx.add(c['serial_number'])
+        res['status'], res['note'] = 'replace', f'刪暫代件 {res["serial"]}'
+        res['live'], res['serial'] = res['serial'], c['serial_number']
     return results
+
+
+def live_serial(o: dict) -> str:
+    """官網補寫件的暫代編號：官網鍵值（行政區｜簽約日｜總價｜棟號｜樓層）雜湊，19 碼和開放資料編號同長"""
+    return LIVE_PREFIX + hashlib.sha1(o['key'].encode('utf-8')).hexdigest()[:15].upper()
+
+
+def record_from_official(o: dict) -> dict:
+    """只有官網資料的解約件 → presale_cancellations 一列（官網沒有的欄位留空）"""
+    r = o['raw']
+
+    def num(v):
+        v = str(v or '').replace(',', '').strip()
+        try:
+            return float(v) if v else None
+        except ValueError:
+            return None
+
+    ping = o['area']
+    cp_wan, p_ping = num(r.get('cp')), num(r.get('p'))
+    target = r.get('t') or ''
+    # 交易標的不含車位＝車位價 0（和開放資料同口徑）；含車位但官網沒給價才留空
+    parking_price = int(round(cp_wan * 10000)) if cp_wan is not None else (None if '車位' in target else 0)
+    # 透天、工廠等官網不顯示單價（公式寫「總價/總面積」），沒有車位時直接用總價÷面積補
+    if p_ping is None and parking_price == 0 and ping:
+        p_ping = o['tp'] / ping
+    # 官網單價＝(總價−車位價)/(總面積−車位面積)，可反推車位面積
+    parking_ping = None
+    if ping and parking_price and p_ping:
+        parking_ping = max(round(ping - (o['tp'] - parking_price) / p_ping, 2), 0)
+    head, _, tail = (o['floor_raw'] or '').partition('/')
+    floor = o['floor']
+    layout = r.get('v') or ''
+
+    def layout_n(ch):
+        m = re.search(r'(\d+)' + ch, layout)
+        return min(int(m.group(1)), 99) if m else None
+
+    btype = r.get('b') or None
+    addr = r.get('a') or ''
+    notes = '；'.join(x for x in ((r.get('note') or '').strip(), LIVE_NOTE) if x)
+    return {
+        'serial_number':           live_serial(o),
+        'source_season':           get_season_from_iso(o['sign']),
+        'is_presale':              True,
+        'district':                o['district'],
+        'address':                 addr if addr.startswith(('臺南市', '台南市')) else '臺南市' + addr,
+        'transaction_date':        o['sign'],
+        'transaction_target':      target or None,
+        'building_type':           btype,
+        'main_use':                r.get('pu') or None,
+        'main_material':           r.get('ma') or None,
+        'building_area_sqm':       round(ping / 0.3025, 2) if ping else None,
+        'floor':                   '全' if floor == '全' else (int_to_cn_floor(floor) if isinstance(floor, int) else head or None),
+        'total_floors':            min(int(tail), 200) if tail.strip().isdigit() else None,
+        'has_elevator':            (True if '有電梯' in btype else False if '無電梯' in btype else None) if btype else None,
+        'rooms':                   layout_n('房'),
+        'living_rooms':            layout_n('廳'),
+        'bathrooms':               layout_n('衛'),
+        'parking_area_sqm':        round(parking_ping / 0.3025, 2) if parking_ping else None,
+        'parking_price':           parking_price,
+        'total_price':             o['tp'],
+        'unit_price_sqm':          round(p_ping * 0.3025, 1) if p_ping else None,
+        'notes':                   notes,
+        'project_name':            o['project'] or None,
+        'unit_number':             o['unit_raw'] or None,
+        'cancel_date':             o['cancel_date'],
+        'cancel_note':             o['cancel_note'],
+        'cancel_source_season':    None,
+    }
 
 
 # ---------------------------------------------------------------- 報表、搬移
@@ -317,6 +397,10 @@ def apply_moves(to_move: list) -> dict:
                     'cancel_source_season': None})
         records.append(rec)
 
+    return call_move_rpc(records)
+
+
+def call_move_rpc(records: list) -> dict:
     total = {'moved': 0, 'inserted': 0, 'deleted': 0}
     for i in range(0, len(records), RPC_CHUNK):
         chunk = json.loads(json.dumps(records[i:i + RPC_CHUNK], default=str))
@@ -331,6 +415,8 @@ def main():
     ap.add_argument('files', nargs='+', help='lvr_export_cancellations.js 匯出的 JSON 檔')
     ap.add_argument('--apply', action='store_true', help='正式搬移（預設只試算）')
     ap.add_argument('--resolve', help='人工指定編號的報表 CSV（chosen_serial 欄）')
+    ap.add_argument('--insert-missing', action='store_true',
+                    help='搭配 --apply：庫裡找不到的件用官網欄位補寫（暫代編號 LIVE 開頭）')
     ap.add_argument('--report', default='lvr_live_import_report.csv', help='試算報表輸出路徑')
     args = ap.parse_args()
 
@@ -351,9 +437,9 @@ def main():
     count = defaultdict(int)
     for r in results:
         count[r['status']] += 1
-    label = {'already': '解約表已有', 'unique': '成交表唯一命中（會搬）',
+    label = {'already': '解約表已有', 'unique': '成交表唯一命中（會搬）', 'replace': '暫代件換成正式紀錄',
              'ambiguous': '多筆候選待指定', 'missing': '庫裡找不到', 'partial': '部分解約（不搬）'}
-    for k in ('already', 'unique', 'ambiguous', 'missing', 'partial'):
+    for k in ('already', 'unique', 'replace', 'ambiguous', 'missing', 'partial'):
         print(f'  {label[k]:<16} {count[k]:>5} 筆')
     print(f'報表：{os.path.abspath(args.report)}')
 
@@ -362,7 +448,7 @@ def main():
         return
 
     resolved = load_resolve(args.resolve) if args.resolve else {}
-    to_move = [(r['o'], r['serial']) for r in results if r['status'] == 'unique']
+    to_move = [(r['o'], r['serial']) for r in results if r['status'] in ('unique', 'replace')]
     used = {s for _, s in to_move}
     for r in results:
         s = resolved.get(r['o']['key'])
@@ -370,23 +456,34 @@ def main():
         if s and r['status'] == 'ambiguous' and s in {c['serial_number'] for c in r['cands']} and s not in used:
             to_move.append((r['o'], s))
             used.add(s)
-    if not to_move:
+    to_insert = [r['o'] for r in results if r['status'] == 'missing'] if args.insert_missing else []
+    if not to_move and not to_insert:
         print('沒有要搬的件')
         return
 
-    print(f'\n正式搬移 {len(to_move)} 筆 …')
-    total = apply_moves(to_move)
-    print(f'✅ 從成交表搬來 {total["moved"]}、直接寫入 {total["inserted"]}、成交表刪除 {total["deleted"]}')
+    if to_move:
+        print(f'\n正式搬移 {len(to_move)} 筆 …')
+        total = apply_moves(to_move)
+        print(f'✅ 從成交表搬來 {total["moved"]}、直接寫入 {total["inserted"]}、成交表刪除 {total["deleted"]}')
+        live_done = [r['live'] for r in results if r['status'] == 'replace']
+        if live_done:
+            res = _retry(lambda: supabase.table('presale_cancellations').delete().in_('serial_number', live_done).execute())
+            print(f'   刪除已被正式紀錄取代的暫代件 {len(res.data or [])} 筆')
+    if to_insert:
+        print(f'\n用官網欄位補寫 {len(to_insert)} 筆 …')
+        total = call_move_rpc([record_from_official(o) for o in to_insert])
+        print(f'✅ 寫入解約表 {total["inserted"]} 筆（已存在的不會重複寫）')
 
     # 稽核紀錄：哪些編號因為哪一筆官網資料被搬
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, f'applied_{datetime.now():%Y%m%d_%H%M%S}.csv')
     with open(log_path, 'w', encoding='utf-8-sig', newline='') as fh:
         w = csv.writer(fh)
-        w.writerow(['serial_number', 'district', 'project', 'unit', 'floor', 'sign', 'total_price',
+        w.writerow(['action', 'serial_number', 'district', 'project', 'unit', 'floor', 'sign', 'total_price',
                     'cancel_date', 'cancel_note', 'source_file'])
-        for o, s in to_move:
-            w.writerow([s, o['district'], o['project'], o['unit_raw'], o['floor_raw'], o['sign'], o['tp'],
+        rows = [('搬移', o, s) for o, s in to_move] + [('官網補寫', o, live_serial(o)) for o in to_insert]
+        for action, o, s in rows:
+            w.writerow([action, s, o['district'], o['project'], o['unit_raw'], o['floor_raw'], o['sign'], o['tp'],
                         o['cancel_date'], o['cancel_note'], o['file']])
     print(f'搬移紀錄：{os.path.abspath(log_path)}')
 

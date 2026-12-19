@@ -15,6 +15,7 @@
 import argparse
 import io
 import os
+import re
 import sys
 import time
 import zipfile
@@ -37,6 +38,8 @@ supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 # a = 成屋買賣，b = 預售屋買賣
 BASE_URL = 'https://plvr.land.moi.gov.tw/DownloadSeason?season={season}&fileName={fname}'
 BATCH_SIZE = 500
+# 官網即時查詢補寫的解約件（開放資料沒有）用這個開頭的暫代編號，見 scripts/import_live_cancellations.py
+LIVE_PREFIX = 'LIVE'
 START_YEAR = 110
 DELAY_SEC  = 1.5
 
@@ -58,6 +61,39 @@ def get_seasons(start_year: int) -> list:
         for q in range(1, max_q + 1):
             seasons.append(f'{y}S{q}')
     return seasons
+
+
+CN_DIGIT = {'零': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+
+
+def norm_unit(s) -> str:
+    """棟及號正規化：去空白（含全形）、轉大寫"""
+    return re.sub(r'[\s\u3000]', '', str(s or '')).upper()
+
+
+def cn_floor_to_int(s: str):
+    """「十一層」→ 11；「全」「全部」→ '全'；解析不了回傳 None"""
+    s = (s or '').strip()
+    if not s:
+        return None
+    if s.startswith('全'):
+        return '全'
+    s = s.replace('層', '')
+    if s.isdigit():
+        return int(s)
+    total, num = 0, 0
+    for ch in s:
+        if ch in CN_DIGIT:
+            num = CN_DIGIT[ch]
+        elif ch == '十':
+            total += (num or 1) * 10
+            num = 0
+        elif ch == '百':
+            total += (num or 1) * 100
+            num = 0
+        else:
+            return None
+    return total + num or None
 
 
 def roc_date_to_iso(roc_str: str):
@@ -113,6 +149,13 @@ def download_csv(session: requests.Session, season: str, fname: str):
         return None
 
 
+def district_from_address(addr: str) -> str:
+    """開放資料偶爾「鄉鎮市區」空白、地址卻寫了（例：清景麟夢公園、艾美新時代的「臺南市東區平實路」），
+    從地址補回行政區；臺南市的行政區都是「XX區」。補不出來回傳空字串。"""
+    m = re.match(r'\s*(?:臺南市|台南市)?\s*([^\s\d]{1,3}?區)', addr or '')
+    return m.group(1) if m else ''
+
+
 def parse_row(row: pd.Series, season: str, is_presale: bool = False) -> dict:
     idx = {c.strip(): c for c in row.index}
 
@@ -127,7 +170,7 @@ def parse_row(row: pd.Series, season: str, is_presale: bool = False) -> dict:
         'serial_number':           get('編號') or get('移轉編號'),
         'source_season':           season,
         'is_presale':              is_presale,
-        'district':                get('鄉鎮市區'),
+        'district':                get('鄉鎮市區') or district_from_address(get('土地位置建物門牌')),
         'address':                 get('土地位置建物門牌'),
         'transaction_date':        roc_date_to_iso(get('交易年月日')),
         'transaction_target':      get('交易標的'),
@@ -239,12 +282,42 @@ def move_cancelled(df_cancel: pd.DataFrame, season: str = None) -> dict:
             out[k] += int((res.data or {}).get(k, 0))
     SYNC_STATS['cancel_moved'] += out['moved']
     SYNC_STATS['cancel_inserted'] += out['inserted']
+    out['live_replaced'] = drop_live_placeholders(records)
     return out
+
+
+def drop_live_placeholders(records: list) -> int:
+    """正式解約紀錄寫入後，刪掉同一戶的官網補寫暫代件（編號 LIVE 開頭），避免一份合約算兩次。
+    同一戶＝行政區、簽約日、總價相同，棟號相同（任一邊空白不算衝突），樓層相同。"""
+    dates = sorted({r['transaction_date'] for r in records if r.get('transaction_date')})
+    if not dates:
+        return 0
+    live = []
+    for chunk in _chunks(dates):
+        res = _retry(lambda: supabase.table('presale_cancellations')
+                     .select('serial_number,district,transaction_date,total_price,unit_number,floor')
+                     .like('serial_number', f'{LIVE_PREFIX}%').in_('transaction_date', chunk).execute())
+        live.extend(res.data or [])
+    if not live:
+        return 0
+
+    def same_unit(a, b):
+        ua, ub = norm_unit(a.get('unit_number')), norm_unit(b.get('unit_number'))
+        return (not ua or not ub or ua == ub) and cn_floor_to_int(a.get('floor')) == cn_floor_to_int(b.get('floor'))
+
+    drop = {lv['serial_number'] for lv in live for r in records
+            if not str(r.get('serial_number', '')).startswith(LIVE_PREFIX)
+            and lv['district'] == r.get('district') and lv['transaction_date'] == r.get('transaction_date')
+            and lv['total_price'] == r.get('total_price') and same_unit(lv, r)}
+    if drop:
+        _retry(lambda: supabase.table('presale_cancellations').delete().in_('serial_number', sorted(drop)).execute())
+        print(f'（刪掉被正式紀錄取代的官網暫代件 {len(drop)} 筆）', end=' ', flush=True)
+    return len(drop)
 
 
 def split_df(df: pd.DataFrame, is_presale: bool):
     """只留含建物的交易；預售另外拆出已解約的列。回傳 (要寫入的 df, 解約列 df)。
-    113S1 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。
+    112S3 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。
 
     「部分解約」（例如一約多車位只退其中一個）合約本身仍有效，留在成交表、不搬；
     只有「全部解約」才搬到解約表。兩邊都只收含建物的交易，口徑一致。"""
