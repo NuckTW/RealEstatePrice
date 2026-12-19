@@ -15,6 +15,7 @@
 import argparse
 import io
 import os
+import re
 import sys
 import time
 import zipfile
@@ -113,6 +114,13 @@ def download_csv(session: requests.Session, season: str, fname: str):
         return None
 
 
+def district_from_address(addr: str) -> str:
+    """開放資料偶爾「鄉鎮市區」空白、地址卻寫了（例：清景麟夢公園、艾美新時代的「臺南市東區平實路」），
+    從地址補回行政區；臺南市的行政區都是「XX區」。補不出來回傳空字串。"""
+    m = re.match(r'\s*(?:臺南市|台南市)?\s*([^\s\d]{1,3}?區)', addr or '')
+    return m.group(1) if m else ''
+
+
 def parse_row(row: pd.Series, season: str, is_presale: bool = False) -> dict:
     idx = {c.strip(): c for c in row.index}
 
@@ -127,7 +135,7 @@ def parse_row(row: pd.Series, season: str, is_presale: bool = False) -> dict:
         'serial_number':           get('編號') or get('移轉編號'),
         'source_season':           season,
         'is_presale':              is_presale,
-        'district':                get('鄉鎮市區'),
+        'district':                get('鄉鎮市區') or district_from_address(get('土地位置建物門牌')),
         'address':                 get('土地位置建物門牌'),
         'transaction_date':        roc_date_to_iso(get('交易年月日')),
         'transaction_target':      get('交易標的'),
@@ -244,7 +252,7 @@ def move_cancelled(df_cancel: pd.DataFrame, season: str = None) -> dict:
 
 def split_df(df: pd.DataFrame, is_presale: bool):
     """只留含建物的交易；預售另外拆出已解約的列。回傳 (要寫入的 df, 解約列 df)。
-    113S1 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。
+    112S3 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。
 
     「部分解約」（例如一約多車位只退其中一個）合約本身仍有效，留在成交表、不搬；
     只有「全部解約」才搬到解約表。兩邊都只收含建物的交易，口徑一致。"""

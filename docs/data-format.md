@@ -85,7 +85,7 @@
 | 28 | 編號 | `serial_number` | |
 | **29** | **建案名稱** | `project_name` | **預售獨有**，如「府居柏金」 |
 | **30** | **棟及號** | — | **預售獨有**，如「A棟6號」，未入庫 |
-| **31** | **解約情形** | `presale_cancellations.cancel_note`／`cancel_date` | **預售獨有**，113S1 起才有（格式「1140722全部解約」）；有值的記錄不進 `transactions`，改存（或從 `transactions` 搬到）`presale_cancellations`；「部分解約」合約仍有效，留在 `transactions` |
+| **31** | **解約情形** | `presale_cancellations.cancel_note`／`cancel_date` | **預售獨有**，112S3 起才有（格式「1140722全部解約」）；有值的記錄不進 `transactions`，改存（或從 `transactions` 搬到）`presale_cancellations`；「部分解約」合約仍有效，留在 `transactions` |
 
 > **預售屋沒有的欄位（→ 公設比無法計算）：**
 > 主建物面積、附屬建物面積、陽台面積、電梯
