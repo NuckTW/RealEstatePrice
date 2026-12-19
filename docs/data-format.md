@@ -109,5 +109,5 @@
 
 > **⚠️ 開放資料會漏標解約（2026-12-19 實測）：** 舊季檔不會持續補上後來才發生的解約（官方約 2025-09 重產過一次後就停了），
 > 10 天批次檔也只帶揭露前就解約的件。官網即時查詢（lvr.land.moi.gov.tw，進階條件「預售屋解約註記」）才是解約的真實狀態，
-> 臺南 114/1～115/11 簽約的解約件官網 144 筆、開放資料只有 33 筆。要靠官網匯出另外補。
+> 臺南 114/1～115/11 簽約的解約件官網 144 筆、開放資料只有 33 筆。要靠官網匯出另外補：官網結果頁執行 `scripts/lvr_export_cancellations.js` 匯出 JSON → `scripts/import_live_cancellations.py` 配對搬移（預設試算，`--apply` 才寫入；官網來源的 `cancel_source_season` 留空，搬移紀錄存在 `data/lvr_live_cancellations/applied_*.csv`）。
 

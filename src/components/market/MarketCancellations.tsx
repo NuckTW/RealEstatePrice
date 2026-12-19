@@ -4,7 +4,8 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  CANCEL_DATA_FROM, QUICK_CANCEL_DAYS, addDays, gapNote, median, rocYmd, signQuarterUnderstated, signedPct,
+  CANCEL_DATA_FROM, CANCEL_FROM_LABEL, CANCEL_SOURCE_NOTE, QUICK_CANCEL_DAYS, addDays, gapNote, median, rocYmd,
+  signQuarterUnderstated, signedPct,
   type CancellationsResponse,
 } from '@/lib/cancellation'
 import { quarterOf, quarterRange, quarterStartDate, shiftQuarter } from '@/lib/quarterly'
@@ -101,7 +102,7 @@ export default function MarketCancellations() {
       const s = sum(cells.map(c => c.signed)), n = sum(cells.map(c => c.cancels))
       const qStart = quarterStartDate(q)
       const rate = s ? Math.round((n / s) * 10000) / 100 : null
-      // 資料起點在季中（112Q4 只含 11/11 以後）也算偏低
+      // 資料起點若在季中（該季只含起點以後的簽約）也算偏低
       const understated = qStart < CANCEL_DATA_FROM || signQuarterUnderstated(qStart, gaps, data.dataTo)
       return { q, signed: s, cancels: n, rate, understated, rateSolid: understated ? null : rate, rateDash: understated ? rate : null }
     })
@@ -143,7 +144,7 @@ export default function MarketCancellations() {
           foot={`解約日 ${rocYmd(view.meta.firstCancel)}～${rocYmd(view.meta.lastCancel)}`} />
         <Kpi label="有解約的建案" value={kpi.projects.toLocaleString()} unit="案" />
         <Kpi label="整體解約率" value={kpi.rate == null ? '—' : kpi.rate.toFixed(2)} unit="%"
-          foot={`112/11/11 以後簽約 ${kpi.signedTotal.toLocaleString()} 件中`} />
+          foot={`${CANCEL_FROM_LABEL} 以後簽約 ${kpi.signedTotal.toLocaleString()} 件中`} />
         <Kpi label="簽約到解約（中位）" value={kpi.medianHold == null ? '—' : String(Math.round(kpi.medianHold))} unit="天"
           foot={`${QUICK_CANCEL_DAYS} 天內解約 ${kpi.quick} 件（疑似換約）`} />
         <Kpi label="已再售" value={kpi.resold.toLocaleString()} unit="件"
@@ -159,7 +160,7 @@ export default function MarketCancellations() {
           <div>
             <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--weight-semibold)', color: 'var(--text-strong)' }}>各行政區</div>
             <div style={{ fontSize: 'var(--text-3xs)', color: 'var(--text-faint)', marginTop: 2 }}>
-              依解約件數排序；解約率＝112/11/11 以後簽約的合約中後來解約的比例（件數），簽約少於 {DISTRICT_SMALL_N} 件的區標「樣本少」
+              依解約件數排序；解約率＝{CANCEL_FROM_LABEL} 以後簽約的合約中後來解約的比例（件數），簽約少於 {DISTRICT_SMALL_N} 件的區標「樣本少」
             </div>
           </div>
           <Link href="/projects/cancellations" className="mcx-link">看完整解約名單（可篩選、下載）→</Link>
@@ -191,7 +192,7 @@ export default function MarketCancellations() {
       <details className="mcx-notes">
         <summary>資料說明</summary>
         <ul>
-          <li>來源是內政部預售屋實價登錄的「解約情形」欄，113 年第 1 季起才揭露，所以只看得到 112/11/11 以後簽約的合約。</li>
+          <li>{CANCEL_SOURCE_NOTE}</li>
           <li>解約件不算在本頁其他段落的預售成交裡（另外存放，不會重複計算）。</li>
           <li>同一戶解約後再成交，稱為「再售」；價差用官方單價（已拆車位）比較。</li>
           <li>{QUICK_CANCEL_DAYS} 天內就解約的件，多半是換約、換名或調整車位，不一定是真的退戶。</li>

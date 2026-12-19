@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import CaseDetailPanel from '@/components/CaseDetailPanel'
 import { useGlobalFilters } from '@/hooks/useGlobalFilters'
 import {
-  QUICK_CANCEL_DAYS, cancellationsCsv, gapNote, rocYmd, signedPct,
+  CANCEL_FROM_LABEL, CANCEL_SOURCE_NOTE, QUICK_CANCEL_DAYS, cancellationsCsv, gapNote, rocYmd, signedPct,
   type CancelListRow, type CancellationsResponse,
 } from '@/lib/cancellation'
 
@@ -120,7 +120,7 @@ export default function CancellationList() {
         <Link href="/projects" className="cl-back">← 建案排行</Link>
         <h1 style={{ margin: '4px 0 0', fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)' }}>預售解約名單</h1>
         <p style={{ margin: '2px 0 0', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-          內政部實價登錄「解約情形」欄的全部預售解約件（112/11/11 以後簽約）。點建案名稱可看該案的成交與解約明細；全市趨勢見<Link href="/market#cancel" className="cl-inline">市場頁</Link>。
+          實價登錄官網「預售屋解約註記」的全部預售解約件（{CANCEL_FROM_LABEL} 以後簽約）。點建案名稱可看該案的成交與解約明細；全市趨勢見<Link href="/market#cancel" className="cl-inline">市場頁</Link>。
         </p>
       </div>
 
@@ -241,7 +241,7 @@ export default function CancellationList() {
       <ul className="cl-notes">
         <li>持有＝簽約到解約的天數；{QUICK_CANCEL_DAYS} 天內就解約的件標「疑似換約」，多半是換約、換名或調整車位，不一定是真的退戶。</li>
         <li>再售＝同一戶（棟號＋樓層）在原簽約日之後的第一筆成交，價差用官方單價（已拆車位）比較；未見再售可能是還沒賣出或尚未揭露。</li>
-        <li>官方 113 年第 1 季起才揭露解約情形，所以只看得到 112/11/11 以後簽約的合約。下載的 CSV 含官方解約情形原文與申報序號。</li>
+        <li>{CANCEL_SOURCE_NOTE}下載的 CSV 含官方解約情形原文與申報序號。</li>
         {gapText && <li>⚠ {gapText}</li>}
       </ul>
 

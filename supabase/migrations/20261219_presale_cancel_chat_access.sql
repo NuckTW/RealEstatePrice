@@ -24,7 +24,7 @@ CREATE POLICY chat_reader_select ON presale_cancellations FOR SELECT TO chat_rea
 
 -- ------------------------------------------------------------
 -- 2. 每個建案的解約率
---   sold_units   ：2023-11-11 以後簽約的戶數（含解約戶；同一戶解約後再賣只算一次）
+--   sold_units   ：2021-07-01 以後簽約的戶數（含解約戶；同一戶解約後再賣只算一次）
 --   cancel_units ：解約戶數
 --   一戶＝棟及號（去空白、轉大寫）＋移轉層次；棟號缺漏用申報序號當獨立一戶
 --   建案以 lower(btrim(project_name)) 對應；行政區取出現最多次的
@@ -51,9 +51,9 @@ WITH u AS (
 g AS (
   SELECT mode() WITHIN GROUP (ORDER BY district)     AS district,
          mode() WITHIN GROUP (ORDER BY project_name) AS project_name,
-         count(DISTINCT ukey) FILTER (WHERE transaction_date >= DATE '2023-11-11')               AS sold_units,
-         count(DISTINCT ukey) FILTER (WHERE cancelled AND transaction_date >= DATE '2023-11-11') AS cancel_units,
-         bool_or(NOT cancelled AND transaction_date < DATE '2023-11-11')                         AS sold_before_2023_11
+         count(DISTINCT ukey) FILTER (WHERE transaction_date >= DATE '2021-07-01')               AS sold_units,
+         count(DISTINCT ukey) FILTER (WHERE cancelled AND transaction_date >= DATE '2021-07-01') AS cancel_units,
+         bool_or(NOT cancelled AND transaction_date < DATE '2021-07-01')                         AS sold_before_2021_07
   FROM u
   GROUP BY pkey
 )
@@ -62,12 +62,12 @@ SELECT district,
        sold_units::int,
        cancel_units::int,
        ROUND(100.0 * cancel_units / NULLIF(sold_units, 0), 1) AS cancel_rate_pct,
-       sold_before_2023_11
+       sold_before_2021_07
 FROM g
 WHERE sold_units > 0;
 
 COMMENT ON VIEW public.presale_cancel_rate_by_project IS
-  '每個預售建案的解約率（2023-11-11 以後簽約、以戶計）。AI 問答（chat_reader）專用，口徑同網站建案排行。';
+  '每個預售建案的解約率（2021-07-01 以後簽約、以戶計）。AI 問答（chat_reader）專用，口徑同網站建案排行。';
 
 REVOKE ALL ON public.presale_cancel_rate_by_project FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.presale_cancel_rate_by_project TO chat_reader;
