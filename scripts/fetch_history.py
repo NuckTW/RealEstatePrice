@@ -202,10 +202,11 @@ def _chunks(items: list):
 
 
 def existing_serials(serials: list) -> set:
-    """回傳資料庫裡已經有的編號（不分季別）：transactions 與解約表都算，避免解約件被寫回成交表。"""
+    """回傳資料庫裡已經有的編號（不分季別）：transactions 與解約表都算，避免解約件被寫回成交表；
+    排除黑名單（excluded_serials，例如預售撤銷重報的舊申報）也算，資料庫觸發器另有一道防線。"""
     found = set()
     for chunk in _chunks(serials):
-        for table in ('transactions', 'presale_cancellations'):
+        for table in ('transactions', 'presale_cancellations', 'excluded_serials'):
             res = _retry(lambda: supabase.table(table)
                          .select('serial_number').in_('serial_number', chunk).execute())
             found.update(r['serial_number'] for r in res.data or [])
