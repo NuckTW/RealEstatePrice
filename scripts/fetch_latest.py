@@ -269,7 +269,7 @@ def main():
         f'| 前期補缺（{len(missing)} 批） | {missing_ins} 筆（跳過 {missing_skip}）|',
         f'| 本期（最新10天） | {current_ins} 筆（跳過 {current_skip}）|',
         f'| 備查建案 | {buildcase_ins} 筆 |',
-        f'| 刪除已解約預售件 | {SYNC_STATS["cancel_deleted"]} 筆 |',
+        f'| 預售解約件進解約表（從成交表搬走／直接寫入） | {SYNC_STATS["cancel_moved"]} 筆／{SYNC_STATS["cancel_inserted"]} 筆 |',
         f'| 土地交易（季檔覆寫／批次與本期新增） | {land_season} 筆／{land_new} 筆'
         f'（地號 {LAND_STATS["parcels"]} 筆{"，⚠️ 失敗 " + str(LAND_STATS["errors"]) + " 次" if LAND_STATS["errors"] else ""}）|',
         f'| **本次新增合計** | **{total_ins} 筆** |',
