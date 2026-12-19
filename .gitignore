@@ -61,3 +61,7 @@ data/ris_preview/
 
 # Supabase CLI 本機狀態（--linked 時產生，不進版控）
 supabase/.temp/
+
+# 官網解約匯出原始檔（公開資料、每月重匯，不進版控；搬移紀錄 applied_*.csv 要進版控）
+data/lvr_live_cancellations/*.json
+lvr_live_import_report.csv
