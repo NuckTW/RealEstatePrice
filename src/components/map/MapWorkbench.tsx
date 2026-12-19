@@ -9,13 +9,18 @@ import BottomSheet, { type SheetSnap } from '@/components/shell/BottomSheet'
 import type { TrendRow } from '@/components/KpiTrend'
 import { buildApiQuery } from '@/lib/globalFilters'
 import { percentileRange } from '@/lib/colorScale'
+import type { CancelMeta, CancelMode } from '@/lib/cancellation'
 import WorkbenchMap, { type AreaShape } from './WorkbenchMap'
 import IntelPanel from './IntelPanel'
 import {
-  distanceMeters, inBounds, type Bounds, type MapMarker, type MapTool, type Selection,
+  distanceMeters, inBounds, mergeCancelMarkers,
+  type Bounds, type CancelMarker, type MapMarker, type MapTool, type Selection,
 } from './types'
 
 const EMPTY: MapMarker[] = []
+const EMPTY_CANCEL: CancelMarker[] = []
+const CANCEL_MODE_KEY = 'map-cancel-mode'
+const CANCEL_MODES: [CancelMode, string][] = [['off', '成交'], ['with', '成交＋解約'], ['only', '只看解約']]
 
 /**
  * 首頁「行情地圖」工作台：App 式版面，整頁不捲動。
@@ -40,8 +45,35 @@ export default function MapWorkbench() {
       .catch(() => { if (alive) setMres(prev => ({ key: apiQuery, markers: prev?.markers ?? [] })) })
     return () => { alive = false }
   }, [apiQuery])
-  const markers = mres?.markers ?? EMPTY
-  const loading = mres?.key !== apiQuery
+  const dealMarkers = mres?.markers ?? EMPTY
+
+  /* ── 解約顯示：只看成交（預設）／成交＋解約／只看解約；記在 localStorage 只是個人偏好 ── */
+  const [cancelMode, setCancelModeState] = useState<CancelMode>(() => {
+    try {
+      const v = localStorage.getItem(CANCEL_MODE_KEY)
+      if (v === 'off' || v === 'with' || v === 'only') return v
+    } catch { /* 讀不到用預設 */ }
+    return 'off'
+  })
+  const setCancelMode = (m: CancelMode) => {
+    setCancelModeState(m)
+    if (m === 'only') setViewMode('marker')   // 熱力圖是畫成交單價，只看解約時沒有意義
+    try { localStorage.setItem(CANCEL_MODE_KEY, m) } catch { /* 忽略 */ }
+  }
+  const cancelKey = cancelMode === 'off' ? null : apiQuery
+  const [cres, setCres] = useState<{ key: string; markers: CancelMarker[]; meta: CancelMeta | null } | null>(null)
+  useEffect(() => {
+    if (!cancelKey) return
+    let alive = true
+    fetch(`/api/map-cancellations?${cancelKey}`)
+      .then(r => r.json())
+      .then(j => { if (alive) setCres({ key: cancelKey, markers: j.markers ?? [], meta: j.cancelMeta ?? null }) })
+      .catch(() => { if (alive) setCres({ key: cancelKey, markers: [], meta: null }) })
+    return () => { alive = false }
+  }, [cancelKey])
+  const cancelMarkers = cancelKey && cres?.key === cancelKey ? cres.markers : EMPTY_CANCEL
+  const markers = useMemo(() => mergeCancelMarkers(dealMarkers, cancelMarkers, cancelMode), [dealMarkers, cancelMarkers, cancelMode])
+  const loading = mres?.key !== apiQuery || (!!cancelKey && cres?.key !== cancelKey)
 
   const [tres, setTres] = useState<{ key: string; trend: TrendRow[] } | null>(null)
   useEffect(() => {
@@ -54,11 +86,11 @@ export default function MapWorkbench() {
   }, [apiQuery])
 
   const markerByKey = useMemo(() => new Map(markers.map(m => [m.location_key, m])), [markers])
-  // 色階範圍：有預售就看預售單價（熱力圖也只畫預售），取 p5–p95
+  // 色階範圍：有預售就看預售單價（熱力圖也只畫預售），取 p5–p95；固定用成交標記算，切換解約顯示時顏色不會跳動
   const range = useMemo<[number, number]>(() => {
-    const pre = markers.filter(m => m.case_type === '預售').map(m => m.unit_price)
-    return percentileRange(pre.length ? pre : markers.map(m => m.unit_price))
-  }, [markers])
+    const pre = dealMarkers.filter(m => m.case_type === '預售').map(m => m.unit_price)
+    return percentileRange(pre.length ? pre : dealMarkers.map(m => m.unit_price))
+  }, [dealMarkers])
 
   /* ── 介面狀態 ── */
   const [viewMode, setViewMode] = useState<'marker' | 'heat'>('marker')
@@ -71,10 +103,10 @@ export default function MapWorkbench() {
   const [snap, setSnap] = useState<SheetSnap>('peek')
   const [q, setQ] = useState('')
 
-  // 篩選條件變了：群集／框選的清單已失效，回到視野摘要（React「依 props 調整 state」寫法，不用 effect）
-  const [prevQuery, setPrevQuery] = useState(apiQuery)
-  if (prevQuery !== apiQuery) {
-    setPrevQuery(apiQuery)
+  // 篩選條件或解約顯示變了：群集清單已失效，回到視野摘要（React「依 props 調整 state」寫法，不用 effect）
+  const [prevQuery, setPrevQuery] = useState(`${apiQuery}|${cancelMode}`)
+  if (prevQuery !== `${apiQuery}|${cancelMode}`) {
+    setPrevQuery(`${apiQuery}|${cancelMode}`)
     if (sel.kind === 'group' || sel.kind === 'area') setSel({ kind: 'viewport' })
   }
 
@@ -122,9 +154,13 @@ export default function MapWorkbench() {
   }, [sel, pointRadius])
 
   const suggestions = useMemo(() => {
-    const kw = q.trim()
+    // 全形半形、台臺都視為相同：成屋地址是「南灣街２１號」，使用者通常打「南灣街21號」
+    const norm = (s: string) => s.normalize('NFKC').replace(/台/g, '臺').toLowerCase()
+    const kw = norm(q.trim())
     if (!kw) return []
-    return markers.filter(m => m.display_name.includes(kw)).sort((a, b) => b.count - a.count).slice(0, 8)
+    return markers
+      .filter(m => norm(m.display_name).includes(kw) || (m.project_guess != null && norm(m.project_guess).includes(kw)))
+      .sort((a, b) => b.count - a.count).slice(0, 8)
   }, [q, markers])
 
   const pickSuggestion = (m: MapMarker) => {
@@ -139,6 +175,7 @@ export default function MapWorkbench() {
       key={selKey}
       selection={sel} list={list} markerByKey={markerByKey} range={range}
       filters={filters} trend={tres?.trend ?? null} lastDate={lastDate}
+      cancelMode={cancelMode} cancelMeta={cres?.meta ?? null}
       pointRadius={pointRadius} onPointRadius={setPointRadius}
       onSelect={select} onHover={setHoverKey} onFocus={focusOn}
     />
@@ -151,7 +188,7 @@ export default function MapWorkbench() {
     }}>
       <div style={{ position: 'relative', minHeight: 0, minWidth: 0 }}>
         <WorkbenchMap
-          markers={markers} loading={loading} range={range} viewMode={viewMode} tool={tool}
+          markers={markers} loading={loading} range={range} viewMode={viewMode} tool={tool} cancelMode={cancelMode}
           highlightKeys={highlightKeys} hoverKey={hoverKey}
           focusKey={focus?.key ?? null} focusNonce={focus?.n ?? 0} area={area}
           onViewportChange={b => setBounds(b)}
@@ -180,7 +217,7 @@ export default function MapWorkbench() {
                   <li key={m.location_key}>
                     <button type="button" onClick={() => pickSuggestion(m)}>
                       <span>{m.display_name}</span>
-                      <span style={{ color: 'var(--text-faint)' }}>{m.district}・{m.case_type}</span>
+                      <span style={{ color: 'var(--text-faint)' }}>{m.district}・{m.case_type}{m.project_guess ? `・${m.project_guess}` : ''}</span>
                     </button>
                   </li>
                 ))}
@@ -189,9 +226,17 @@ export default function MapWorkbench() {
           </div>
           <div style={{ flex: 1 }} />
           <div style={{ display: 'flex', gap: 8, pointerEvents: 'auto', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <div className="wb-seg" role="radiogroup" aria-label="解約顯示">
+              {CANCEL_MODES.map(([v, l]) => (
+                <button key={v} type="button" role="radio" aria-checked={cancelMode === v} data-on={cancelMode === v || undefined}
+                  data-cancel={v !== 'off' || undefined} onClick={() => setCancelMode(v)}>{l}</button>
+              ))}
+            </div>
             <div className="wb-seg" role="radiogroup" aria-label="地圖顯示">
               {([['marker', '群集'], ['heat', '價格熱力']] as const).map(([v, l]) => (
-                <button key={v} type="button" role="radio" aria-checked={viewMode === v} data-on={viewMode === v || undefined} onClick={() => setViewMode(v)}>{l}</button>
+                <button key={v} type="button" role="radio" aria-checked={viewMode === v} data-on={viewMode === v || undefined}
+                  disabled={v === 'heat' && cancelMode === 'only'} title={v === 'heat' && cancelMode === 'only' ? '只看解約時不提供價格熱力' : undefined}
+                  onClick={() => setViewMode(v)}>{l}</button>
               ))}
             </div>
             <div className="wb-seg" aria-label="選取工具">
@@ -241,6 +286,8 @@ export default function MapWorkbench() {
         .wb-seg button { height:30px; padding:0 12px; border:none; border-radius:999px; background:transparent; cursor:pointer;
           color:var(--text-muted); font-size:var(--text-xs); font-family:var(--font-sans); white-space:nowrap; }
         .wb-seg button[data-on] { background:var(--accent); color:var(--on-accent); font-weight:var(--weight-semibold); }
+        .wb-seg button[data-on][data-cancel] { background:var(--negative); color:#fff; }
+        .wb-seg button:disabled { opacity:.4; cursor:not-allowed; }
         .wb-seg button:focus-visible, .wb-search:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
       `}</style>
     </div>

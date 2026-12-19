@@ -3,9 +3,16 @@
 抓取台南市民國110年Q1至今的實價登錄買賣資料（成屋+預售屋），寫入 Supabase。
 
 執行路徑：/Users/nuck/AI/RealEstatePrice
-執行方式：python3 scripts/fetch_history.py
+執行方式：
+  python3 scripts/fetch_history.py              # 110S1 起全部季別
+  python3 scripts/fetch_history.py --recent 4   # 只重抓最近 4 季＋當季
+
+官方季檔會回溯更新（之後才發生的解約、補申報都會補進舊季檔），所以要定期重抓：
+  - 已存在的編號一律跳過（不分季別、不覆寫，保留回填過的欄位）
+  - 官方標了解約的預售件，從資料庫刪掉
 """
 
+import argparse
 import io
 import os
 import sys
@@ -167,6 +174,87 @@ def upsert_batch(records: list, season: str):
         return 0, len(records)
 
 
+# ── 去重與解約處理 ───────────────────────────────────────────────
+# 同一筆交易可能被標成不同季別：季檔用「發布季」、批次檔用「交易日期推算的季」。
+# 唯一鍵 (source_season, serial_number) 擋不住這種跨季別重複，所以寫入前一律用「編號」查一次。
+LOOKUP_CHUNK = 200
+
+# 本次執行的累計統計（fetch_latest 寫摘要用）
+SYNC_STATS = {'cancel_deleted': 0}
+
+
+def _retry(fn, tries: int = 3):
+    """網路偶發錯誤時重試；三次都失敗就丟出例外（寧可中斷，也不要在查不到的情況下重複寫入）。"""
+    for n in range(tries):
+        try:
+            return fn()
+        except Exception:
+            if n == tries - 1:
+                raise
+            time.sleep(2 * (n + 1))
+
+
+def _chunks(items: list):
+    uniq = list(dict.fromkeys(s for s in items if s))
+    for i in range(0, len(uniq), LOOKUP_CHUNK):
+        yield uniq[i:i + LOOKUP_CHUNK]
+
+
+def existing_serials(serials: list) -> set:
+    """回傳資料庫裡已經有的編號（不分季別）。"""
+    found = set()
+    for chunk in _chunks(serials):
+        res = _retry(lambda: supabase.table('transactions')
+                     .select('serial_number').in_('serial_number', chunk).execute())
+        found.update(r['serial_number'] for r in res.data or [])
+    return found
+
+
+def delete_cancelled(serials: list) -> int:
+    """官方已標解約的預售件：從資料庫刪掉（不分季別），回傳刪除筆數。"""
+    deleted = 0
+    for chunk in _chunks(serials):
+        res = _retry(lambda: supabase.table('transactions').delete()
+                     .eq('is_presale', True).in_('serial_number', chunk).execute())
+        deleted += len(res.data or [])
+    SYNC_STATS['cancel_deleted'] += deleted
+    return deleted
+
+
+def split_df(df: pd.DataFrame, is_presale: bool):
+    """只留含建物的交易；預售另外拆出已解約的編號。回傳 (要寫入的 df, 解約編號清單)。
+    113S1 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。"""
+    df = df.rename(columns=lambda c: str(c).strip())
+    sn_col = '編號' if '編號' in df.columns else '移轉編號'
+    cancelled = []
+    if is_presale and '解約情形' in df.columns:
+        flag = df['解約情形'].fillna('').str.strip() != ''
+        cancelled = df.loc[flag, sn_col].dropna().str.strip().tolist()
+        df = df[~flag]
+    if '交易標的' in df.columns:
+        df = df[df['交易標的'].str.contains('建物', na=False)]
+    return df, cancelled
+
+
+def write_records(records: list):
+    """排除資料庫已有的編號後才寫入。回傳 (新增筆數, 已存在或寫入失敗筆數)。"""
+    if not records:
+        return 0, 0
+    seen = existing_serials([r['serial_number'] for r in records])
+    new = []
+    for r in records:
+        sn = r['serial_number']
+        if sn and sn not in seen:   # 同一批內重複出現的編號也只留第一筆
+            seen.add(sn)
+            new.append(r)
+    ins = fail = 0
+    for i in range(0, len(new), BATCH_SIZE):
+        a, b = upsert_batch(new[i:i + BATCH_SIZE], new[i]['source_season'])
+        ins += a
+        fail += b
+    return ins, len(records) - len(new) + fail
+
+
 def log_scrape(season, status, inserted, skipped, error=None):
     try:
         supabase.table('scrape_logs').insert({
@@ -179,35 +267,24 @@ def log_scrape(season, status, inserted, skipped, error=None):
 
 
 def process_df(df, season: str, is_presale: bool):
-    """處理 DataFrame，過濾並回傳筆數。"""
-    # 只保留含建物的交易
-    if '交易標的' in df.columns:
-        df = df[df['交易標的'].str.contains('建物', na=False)]
+    """處理季檔 DataFrame（source_season = 發布季）：刪解約件、只新增資料庫沒有的編號。"""
+    df, cancelled = split_df(df, is_presale)
+    if cancelled:
+        delete_cancelled(cancelled)
 
-    # 預售屋：排除解約案件
-    if is_presale and '解約情形' in df.columns:
-        df = df[df['解約情形'].isna() | (df['解約情形'].str.strip() == '')]
-
-    total_ins = total_skip = 0
-    batch = []
+    records = []
     for _, row in df.iterrows():
         rec = parse_row(row, season, is_presale=is_presale)
         if not rec['district'] or not rec['transaction_date']:
             continue
-        batch.append(rec)
-        if len(batch) >= BATCH_SIZE:
-            i, s = upsert_batch(batch, season)
-            total_ins += i; total_skip += s; batch = []
-    if batch:
-        i, s = upsert_batch(batch, season)
-        total_ins += i; total_skip += s
-
-    return total_ins, total_skip
+        records.append(rec)
+    return write_records(records)
 
 
 def process_season(session: requests.Session, season: str):
     print(f'▶ {season}', end='  ', flush=True)
     total_ins = total_skip = 0
+    deleted_before = SYNC_STATS['cancel_deleted']
 
     # 成屋買賣（a 檔）
     df_a = download_csv(session, season, 'd_lvr_land_a.csv')
@@ -215,19 +292,20 @@ def process_season(session: requests.Session, season: str):
         i, s = process_df(df_a, season, is_presale=False)
         total_ins += i; total_skip += s
 
-    # 預售屋（b 檔，從 110S2 開始才有）
+    # 預售屋（b 檔；110S1 就有，含 2019～2020 年的舊制預售件）
     df_b = download_csv(session, season, 'd_lvr_land_b.csv')
     if df_b is not None:
         i, s = process_df(df_b, season, is_presale=True)
         total_ins += i; total_skip += s
 
-    if total_ins == 0 and total_skip == 0:
+    if df_a is None and df_b is None:
         log_scrape(season, 'failed', 0, 0, '無資料或下載失敗')
         print('無資料')
         return 0, 0
 
+    deleted = SYNC_STATS['cancel_deleted'] - deleted_before
     log_scrape(season, 'success', total_ins, total_skip)
-    print(f'寫入 {total_ins} 筆，跳過 {total_skip} 筆')
+    print(f'新增 {total_ins} 筆，已存在 {total_skip} 筆，刪除解約 {deleted} 筆')
     return total_ins, total_skip
 
 
@@ -242,13 +320,11 @@ def get_season_from_iso(iso_date: str):
 
 def process_df_auto_season(df: pd.DataFrame, is_presale: bool):
     """同 process_df，但 source_season 由每筆 transaction_date 自動推算（用於批次下載）。"""
-    if '交易標的' in df.columns:
-        df = df[df['交易標的'].str.contains('建物', na=False)]
-    if is_presale and '解約情形' in df.columns:
-        df = df[df['解約情形'].isna() | (df['解約情形'].str.strip() == '')]
+    df, cancelled = split_df(df, is_presale)
+    if cancelled:
+        delete_cancelled(cancelled)
 
-    total_ins = total_skip = 0
-    batch: list = []
+    records = []
     for _, row in df.iterrows():
         rec = parse_row(row, '_tmp', is_presale=is_presale)
         if not rec['district'] or not rec['transaction_date']:
@@ -257,29 +333,35 @@ def process_df_auto_season(df: pd.DataFrame, is_presale: bool):
         if not season:
             continue
         rec['source_season'] = season
-        batch.append(rec)
-        if len(batch) >= BATCH_SIZE:
-            i, s = upsert_batch(batch, season)
-            total_ins += i; total_skip += s; batch = []
-    if batch:
-        i, s = upsert_batch(batch, batch[0]['source_season'])
-        total_ins += i; total_skip += s
-    return total_ins, total_skip
+        records.append(rec)
+    return write_records(records)
+
+
+def recent_seasons(n: int) -> list:
+    """最近 n 個季別＋當季（當季多半還沒發布，下載不到會自動略過）。"""
+    return get_seasons(START_YEAR)[-(n + 1):]
 
 
 def main():
-    seasons = get_seasons(START_YEAR)
-    print(f'台南市實價登錄歷史初始化（成屋 + 預售屋）')
+    parser = argparse.ArgumentParser(description='台南市實價登錄季檔匯入（成屋 + 預售屋）')
+    parser.add_argument('--recent', type=int, default=0,
+                        help='只重抓最近 N 季＋當季（不給 = 110S1 起全部）')
+    args = parser.parse_args()
+
+    seasons = recent_seasons(args.recent) if args.recent > 0 else get_seasons(START_YEAR)
+    print(f'台南市實價登錄季檔匯入（成屋 + 預售屋）')
     print(f'共 {len(seasons)} 個季別：{seasons[0]} ～ {seasons[-1]}')
     print('=' * 50)
 
     session = make_session()
+    total_ins = 0
     for i, season in enumerate(seasons):
-        process_season(session, season)
+        ins, _ = process_season(session, season)
+        total_ins += ins
         if i < len(seasons) - 1:
             time.sleep(DELAY_SEC)
 
-    print('\n✅ 歷史資料初始化完成！')
+    print(f'\n✅ 完成：新增 {total_ins} 筆，刪除解約 {SYNC_STATS["cancel_deleted"]} 筆')
 
 
 if __name__ == '__main__':

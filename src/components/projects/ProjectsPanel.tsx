@@ -10,19 +10,27 @@ import type { ProjectPoint } from '@/components/ProjectComparePanel'
 import { useGlobalFilters } from '@/hooks/useGlobalFilters'
 import { buildApiQuery, filterOnlyQuery } from '@/lib/globalFilters'
 import { priceToColor, percentileRange } from '@/lib/colorScale'
+import { CANCEL_DATA_FROM, CANCEL_RATE_MIN_UNITS, CANCEL_RATE_NOTE, gapNote, rocYm as rocYmIso, type CancelMeta } from '@/lib/cancellation'
 
 const ProjectCompareChart = dynamic(() => import('@/components/ProjectCompareChart'), {
   ssr: false,
   loading: () => <div style={{ height: 420, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-faint)' }}>圖表載入中…</div>,
 })
 
-interface Project extends ProjectPoint { txPresale?: number }
+interface Project extends ProjectPoint {
+  txPresale?: number
+  /** 預售才有（成屋與看不出解約的建案為 null） */
+  cancelUnits?: number | null
+  soldUnits?: number | null
+  cancelRate?: number | null
+  cancelHasPre?: boolean
+}
 
 const MAX_COMPARE = 8
 const PAGE = 30
 const ISO_LINES = [600, 800, 1000, 1200, 1500, 2000]
 
-type SortKey = 'txCount' | 'priceMedian' | 'areaMedian' | 'totalMedian' | 'lastTx' | 'name'
+type SortKey = 'txCount' | 'priceMedian' | 'areaMedian' | 'totalMedian' | 'lastTx' | 'cancelRate' | 'name'
 const COLUMNS: { key: SortKey; label: string; align?: 'left' | 'right' }[] = [
   { key: 'name',        label: '建案',          align: 'left' },
   { key: 'txCount',     label: '成交筆數' },
@@ -30,7 +38,21 @@ const COLUMNS: { key: SortKey; label: string; align?: 'left' | 'right' }[] = [
   { key: 'areaMedian',  label: '中位坪數' },
   { key: 'totalMedian', label: '中位總價（萬）' },
   { key: 'lastTx',      label: '最新成交' },
+  { key: 'cancelRate',  label: '解約' },
 ]
+
+/** 解約欄：戶數＋解約率；成屋或看不出解約的建案顯示「—」 */
+function CancelCell({ p }: { p: Project }) {
+  if (p.cancelRate == null) return <span style={{ color: 'var(--text-faint)' }}>—</span>
+  const has = (p.cancelUnits ?? 0) > 0
+  return (
+    <span title={`${rocYmIso(CANCEL_DATA_FROM)} 以後成交 ${p.soldUnits} 戶，解約 ${p.cancelUnits} 戶${p.cancelHasPre ? '（更早就開賣，比率只涵蓋之後的銷售）' : ''}`}>
+      <b className="mono" style={{ color: has ? 'var(--negative)' : 'var(--text-muted)', fontWeight: has ? 700 : 400 }}>{p.cancelUnits} 戶</b>
+      <span className="mono" style={{ marginLeft: 6, color: has ? 'var(--text-default)' : 'var(--text-faint)' }}>{p.cancelRate.toFixed(1)}%</span>
+      {p.cancelHasPre && has && <span aria-hidden style={{ color: 'var(--text-faint)' }}>*</span>}
+    </span>
+  )
+}
 
 function rocYm(iso: string): string {
   if (!iso || iso.length < 7) return '—'
@@ -64,13 +86,13 @@ export default function ProjectsPanel() {
   const sp = useSearchParams()
   const key = buildApiQuery(filters)
 
-  const [res, setRes] = useState<{ key: string; projects: Project[]; minReliableTx: number } | null>(null)
+  const [res, setRes] = useState<{ key: string; projects: Project[]; minReliableTx: number; cancelMeta: CancelMeta | null } | null>(null)
   useEffect(() => {
     let alive = true
     fetch(`/api/project-compare?${key}`)
       .then(r => r.json())
-      .then(j => { if (alive) setRes({ key, projects: j.projects ?? [], minReliableTx: j.minReliableTx ?? 10 }) })
-      .catch(() => { if (alive) setRes({ key, projects: [], minReliableTx: 10 }) })
+      .then(j => { if (alive) setRes({ key, projects: j.projects ?? [], minReliableTx: j.minReliableTx ?? 10, cancelMeta: j.cancelMeta ?? null }) })
+      .catch(() => { if (alive) setRes({ key, projects: [], minReliableTx: 10, cancelMeta: null }) })
     return () => { alive = false }
   }, [key])
   const projects = useMemo(() => res?.projects ?? [], [res])
@@ -81,20 +103,30 @@ export default function ProjectsPanel() {
   const [limit, setLimit] = useState(PAGE)
   const [compare, setCompare] = useState<string[]>(() => (sp.get('projects') ?? '').split(',').filter(Boolean).slice(0, MAX_COMPARE))
   const [detail, setDetail] = useState<Project | null>(null)
+  // 依解約率排序時，預設只看 2023-11 以後成交夠多戶的建案（小案 2 戶解約 1 戶就 50%，會洗版）
+  const [cancelMinOn, setCancelMinOn] = useState(true)
 
   const byKey = useMemo(() => new Map(projects.map(p => [p.key, p])), [projects])
   const scale = useMemo(() => percentileRange(projects.map(p => p.priceMedian), 0.02, 0.98), [projects])
 
   const rows = useMemo(() => {
     const kw = q.trim().toLowerCase()
-    const list = kw ? projects.filter(p => p.name.toLowerCase().includes(kw) || p.district.includes(kw)) : projects
+    let list = kw ? projects.filter(p => p.name.toLowerCase().includes(kw) || p.district.includes(kw)) : projects
     const k = sort.key
+    if (k === 'cancelRate') {
+      // 解約排序：看不出解約的（成屋等）一律排最後；門檻開著時只留成交夠多戶的建案
+      if (cancelMinOn) list = list.filter(p => (p.soldUnits ?? 0) >= CANCEL_RATE_MIN_UNITS)
+      return [...list].sort((a, b) => {
+        if (a.cancelRate == null || b.cancelRate == null) return (a.cancelRate == null ? 1 : 0) - (b.cancelRate == null ? 1 : 0)
+        return ((a.cancelRate - b.cancelRate) || ((a.cancelUnits ?? 0) - (b.cancelUnits ?? 0))) * sort.dir
+      })
+    }
     return [...list].sort((a, b) => {
       const va = a[k], vb = b[k]
       if (typeof va === 'string' && typeof vb === 'string') return va.localeCompare(vb, 'zh-Hant') * sort.dir
       return ((Number(va) || 0) - (Number(vb) || 0)) * sort.dir
     })
-  }, [projects, q, sort])
+  }, [projects, q, sort, cancelMinOn])
 
   const toggleCompare = (k: string) => {
     setCompare(prev => {
@@ -136,7 +168,12 @@ export default function ProjectsPanel() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <ProjectsTabs />
           <div>
-          <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)' }}>建案</h1>
+          <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--weight-bold)', color: 'var(--text-strong)', display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+            建案
+            <Link href="/projects/cancellations" style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--weight-semibold)', color: 'var(--negative)', textDecoration: 'none' }}>
+              預售解約名單 →
+            </Link>
+          </h1>
           <p style={{ margin: '2px 0 0', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
             各案完整銷售期的中位數（不受篩選列期間影響，其他篩選條件有效）。勾選最多 {MAX_COMPARE} 案放進比較籃。
           </p>
@@ -146,8 +183,15 @@ export default function ProjectsPanel() {
           placeholder="搜尋建案名稱或行政區" aria-label="搜尋建案" className="pj-search" />
       </div>
 
-      <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-faint)', marginBottom: 6 }}>
-        {loading ? '載入中…' : `共 ${rows.length.toLocaleString()} 案${q ? `（搜尋「${q}」）` : ''}・成交少於 ${res?.minReliableTx ?? 10} 筆者中位數僅供參考`}
+      <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-faint)', marginBottom: 6, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span>{loading ? '載入中…' : `共 ${rows.length.toLocaleString()} 案${q ? `（搜尋「${q}」）` : ''}・成交少於 ${res?.minReliableTx ?? 10} 筆者中位數僅供參考`}</span>
+        {sort.key === 'cancelRate' && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-muted)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={cancelMinOn} onChange={e => { setCancelMinOn(e.target.checked); setLimit(PAGE) }}
+              style={{ accentColor: 'var(--accent)' }} />
+            只看 {rocYmIso(CANCEL_DATA_FROM)} 以後成交 ≥ {CANCEL_RATE_MIN_UNITS} 戶的建案
+          </label>
+        )}
       </div>
 
       {/* 桌機：表格 */}
@@ -182,6 +226,7 @@ export default function ProjectsPanel() {
                   <td className="mono">{p.areaMedian.toFixed(1)}</td>
                   <td className="mono">{p.totalMedian.toLocaleString()}</td>
                   <td className="mono">{rocYm(p.lastTx)}</td>
+                  <td><CancelCell p={p} /></td>
                 </tr>
               )
             })}
@@ -218,6 +263,11 @@ export default function ProjectsPanel() {
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-3xs)', color: 'var(--text-muted)', marginTop: 6 }}>
                 <span>{p.txCount} 筆</span><span>{p.areaMedian.toFixed(1)} 坪</span><span>{p.totalMedian.toLocaleString()} 萬</span><span>最新 {rocYm(p.lastTx)}</span>
               </div>
+              {(p.cancelUnits ?? 0) > 0 && (
+                <div style={{ fontSize: 'var(--text-3xs)', color: 'var(--negative)', marginTop: 4 }}>
+                  解約 {p.cancelUnits} 戶・{p.cancelRate?.toFixed(1)}%{p.cancelHasPre ? '*' : ''}
+                </div>
+              )}
             </div>
           )
         })}
@@ -226,6 +276,12 @@ export default function ProjectsPanel() {
       {rows.length > limit && (
         <button type="button" onClick={() => setLimit(l => l + PAGE)} className="pj-more">顯示更多（還有 {(rows.length - limit).toLocaleString()} 案）</button>
       )}
+
+      {/* 解約欄的口徑與資料限制 */}
+      <p style={{ margin: '10px 0 0', fontSize: 'var(--text-3xs)', color: 'var(--text-faint)', lineHeight: 1.6 }}>
+        {CANCEL_RATE_NOTE}標 * 的建案在那之前就開賣，比率只涵蓋之後的銷售。解約不受篩選列影響，點建案名稱可看逐筆解約與再售價差；全部解約件見<Link href="/projects/cancellations" style={{ color: 'var(--accent-tint)', textDecoration: 'none', margin: '0 2px' }}>預售解約名單</Link>。
+        {gapNote(res?.cancelMeta?.gaps) && <><br />⚠ {gapNote(res?.cancelMeta?.gaps)}</>}
+      </p>
 
       {/* 比較區：選 2 案以上才出現 */}
       {compared.length >= 2 && (
@@ -250,6 +306,7 @@ export default function ProjectsPanel() {
                   ['中位總價', (p: Project) => `${p.totalMedian.toLocaleString()} 萬`],
                   ['成交筆數', (p: Project) => `${p.txCount}${p.reliable ? '' : '（樣本少）'}`],
                   ['銷售期間', (p: Project) => `${rocYm(p.firstTx)} – ${rocYm(p.lastTx)}`],
+                  ['解約', (p: Project) => p.cancelRate == null ? '—' : `${p.cancelUnits} 戶（${p.cancelRate.toFixed(1)}%，${rocYmIso(CANCEL_DATA_FROM)} 後成交 ${p.soldUnits} 戶）${p.cancelHasPre ? '*' : ''}`],
                 ] as [string, (p: Project) => string][]).map(([label, fn]) => (
                   <tr key={label}><th scope="row" style={{ textAlign: 'left' }}>{label}</th>{compared.map(p => <td key={p.key}>{fn(p)}</td>)}</tr>
                 ))}

@@ -16,6 +16,78 @@ export interface MapMarker {
   last_tx_month?: string | null
   /** 篩選期間內最新成交日 'YYYY-MM-DD'（情報欄依日期排序用） */
   last_tx_date?: string | null
+  /** 成屋才有：由預售交屋紀錄配對推估的建案名稱（project_address_map，只帶信心高／中） */
+  project_guess?: string | null
+  project_conf?: '高' | '中' | null
+  /** 預售解約（地圖開啟解約顯示時才有）：解約筆數、解約件均價、最近解約日 */
+  cancel_count?: number | null
+  cancel_unit_price?: number | null
+  last_cancel_date?: string | null
+  /** 只代表解約的標記：「只看解約」模式的全部標記，或「成交＋解約」模式中沒有成交標記的建案 */
+  cancel_only?: boolean
+}
+
+/** /api/map-cancellations 回傳的一筆解約標記（依建案彙總） */
+export interface CancelMarker {
+  location_key: string
+  district: string
+  cancel_count: number
+  cancel_unit_price: number | null
+  cancel_avg_total: number | null
+  last_cancel_date: string | null
+  lat: number
+  lon: number
+}
+
+/**
+ * 依解約顯示模式組出地圖要畫的標記：
+ *  - off ：原本的成交標記
+ *  - with：成交標記帶上解約筆數；沒有成交標記的建案另外補一顆「只有解約」的標記
+ *  - only：只畫解約標記（有成交標記的沿用其名稱、銷售資訊），count／unit_price 換成解約的數字
+ */
+export function mergeCancelMarkers(base: MapMarker[], cancels: CancelMarker[], mode: 'off' | 'with' | 'only'): MapMarker[] {
+  if (mode === 'off') return base
+  const baseByKey = new Map(base.filter(m => m.case_type === '預售').map(m => [m.location_key, m]))
+  const asCancelOnly = (c: CancelMarker, b?: MapMarker): MapMarker => ({
+    ...(b ?? {}),
+    location_key: c.location_key,
+    case_type: '預售',
+    district: b?.district ?? c.district,
+    display_name: b?.display_name ?? c.location_key,
+    count: mode === 'only' ? c.cancel_count : 0,
+    unit_price: c.cancel_unit_price ?? 0,
+    avg_total: c.cancel_avg_total ?? 0,
+    lat: c.lat,
+    lon: c.lon,
+    last_tx_date: mode === 'only' ? c.last_cancel_date : (b?.last_tx_date ?? null),
+    cancel_count: c.cancel_count,
+    cancel_unit_price: c.cancel_unit_price,
+    last_cancel_date: c.last_cancel_date,
+    cancel_only: true,
+  })
+  if (mode === 'only') return cancels.map(c => asCancelOnly(c, baseByKey.get(c.location_key)))
+
+  const cancelByKey = new Map(cancels.map(c => [c.location_key, c]))
+  const out = base.map(m => {
+    const c = m.case_type === '預售' ? cancelByKey.get(m.location_key) : undefined
+    return c ? { ...m, cancel_count: c.cancel_count, cancel_unit_price: c.cancel_unit_price, last_cancel_date: c.last_cancel_date } : m
+  })
+  for (const c of cancels) if (!baseByKey.has(c.location_key)) out.push(asCancelOnly(c))
+  return out
+}
+
+/** 一組標記的解約摘要（「只看解約」模式的情報欄 KPI） */
+export function summarizeCancels(markers: MapMarker[]) {
+  const withC = markers.filter(m => (m.cancel_count ?? 0) > 0)
+  const total = withC.reduce((s, m) => s + (m.cancel_count ?? 0), 0)
+  const priced = withC.filter(m => (m.cancel_unit_price ?? 0) > 0)
+  const latest = withC.map(m => m.last_cancel_date ?? '').sort().pop() || null
+  return {
+    projects: withC.length,
+    total,
+    medianPrice: weightedMedianPrice(priced.map(m => ({ ...m, unit_price: m.cancel_unit_price!, count: m.cancel_count ?? 1 }))),
+    latest,
+  }
 }
 
 /** 情報欄目前顯示的內容 */
@@ -54,8 +126,9 @@ export function weightedMedianPrice(markers: MapMarker[]): number | null {
   return v[v.length - 1].p
 }
 
-/** 一組標記的摘要（情報欄 KPI） */
-export function summarize(markers: MapMarker[]) {
+/** 一組標記的摘要（情報欄 KPI）；只代表解約的標記不算成交 */
+export function summarize(all: MapMarker[]) {
+  const markers = all.filter(m => !m.cancel_only)
   const presale = markers.filter(m => m.case_type === '預售')
   const txCount = markers.reduce((s, m) => s + (m.count || 0), 0)
   const ratios = presale.map(m => m.sales_ratio).filter((r): r is number => r != null)
