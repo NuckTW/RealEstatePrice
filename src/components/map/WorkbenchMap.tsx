@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type * as L from 'leaflet'
 import { priceToColor, priceGradientCss, textOnColor } from '@/lib/colorScale'
 import { coordKey, weightedMedianPrice, type Bounds, type MapMarker, type MapTool } from './types'
+import type { CancelMode } from '@/lib/cancellation'
 
 /** 熱力圖單價標籤只在此 zoom 以上顯示（縮遠時上千個標籤會疊成一團） */
 const HEAT_LABEL_MIN_ZOOM = 13
@@ -18,6 +19,8 @@ interface Props {
   range: [number, number]
   viewMode: 'marker' | 'heat'
   tool: MapTool
+  /** 解約顯示：with＝成交標記加紅色解約數字；only＝只畫解約標記 */
+  cancelMode: CancelMode
   /** 目前選取（群集、路段、框選）的建案：地圖上加黃銅外框 */
   highlightKeys: string[]
   /** 清單上滑鼠停留的建案 */
@@ -33,24 +36,33 @@ interface Props {
   onPointSelect: (center: [number, number]) => void
 }
 
-/** 單一地點的標記：預售實心、成屋空心，顏色＝單價 */
-function chipHtml(m: MapMarker, range: [number, number]): string {
+const cancelSum = (ms: MapMarker[]) => ms.reduce((s, m) => s + (m.cancel_count ?? 0), 0)
+/** 成交標記右上角的紅色解約數字 */
+const badge = (n: number) => (n > 0 ? `<span class="wb-cbadge" title="解約 ${n} 筆">${n}</span>` : '')
+
+/** 單一地點的標記：預售實心、成屋空心，顏色＝單價；只代表解約的標記是紅色虛框「✕ 筆數」 */
+function chipHtml(m: MapMarker, range: [number, number], mode: CancelMode): string {
+  if (m.cancel_only) return `<div class="wb-chip wb-cancel">✕ ${m.cancel_count ?? 0}</div>`
   const color = m.unit_price > 0 ? priceToColor(m.unit_price, range[0], range[1]) : 'rgb(170,160,145)'
   const price = m.unit_price > 0 ? m.unit_price.toFixed(1) : '—'
-  return m.case_type === '預售'
+  const chip = m.case_type === '預售'
     ? `<div class="wb-chip" style="background:${color};color:${textOnColor(color)};border-color:${color}">${price}</div>`
     : `<div class="wb-chip wb-hollow" style="border-color:${color}">${price}</div>`
+  return mode === 'with' && (m.cancel_count ?? 0) > 0 ? `<div class="wb-wrap">${chip}${badge(m.cancel_count!)}</div>` : chip
 }
 
 /** 同一座標有多個案子（路名級座標，同一條路共用一點）→ 路段膠囊 */
-function pillHtml(group: MapMarker[], range: [number, number]): string {
-  const med = weightedMedianPrice(group)
+function pillHtml(group: MapMarker[], range: [number, number], mode: CancelMode): string {
+  if (mode === 'only') return `<div class="wb-pill wb-cancel"><b>${group.length} 案</b><span>✕ ${cancelSum(group)}</span></div>`
+  const deals = group.filter(m => !m.cancel_only)
+  const med = weightedMedianPrice(deals)
   const color = med != null ? priceToColor(med, range[0], range[1]) : 'rgb(170,160,145)'
-  return `<div class="wb-pill" style="border-color:${color}"><i style="background:${color}"></i><b>${group.length} 案</b>${med != null ? `<span>${med.toFixed(1)}</span>` : ''}</div>`
+  const pill = `<div class="wb-pill" style="border-color:${color}"><i style="background:${color}"></i><b>${group.length} 案</b>${med != null ? `<span>${med.toFixed(1)}</span>` : ''}</div>`
+  return mode === 'with' && cancelSum(group) > 0 ? `<div class="wb-wrap">${pill}${badge(cancelSum(group))}</div>` : pill
 }
 
 export default function WorkbenchMap(props: Props) {
-  const { markers, loading, range, viewMode, tool, highlightKeys, hoverKey, focusKey, focusNonce, area } = props
+  const { markers, loading, range, viewMode, tool, cancelMode, highlightKeys, hoverKey, focusKey, focusNonce, area } = props
 
   const mapRef = useRef<HTMLDivElement>(null)
   const mapInst = useRef<L.Map | null>(null)
@@ -129,7 +141,7 @@ export default function WorkbenchMap(props: Props) {
       if (!map.getPane('wbHeatLabel')) map.createPane('wbHeatLabel').style.zIndex = '450'
       const renderer = Lx.canvas({ pane: 'wbHeat' })
       const heat = Lx.layerGroup(), labels = Lx.layerGroup()
-      markers.filter(m => m.case_type === '預售' && m.unit_price > 0).forEach(m => {
+      markers.filter(m => m.case_type === '預售' && !m.cancel_only && m.unit_price > 0).forEach(m => {
         const color = priceToColor(m.unit_price, range[0], range[1])
         const c = Lx.circleMarker([m.lat, m.lon], { renderer, radius: 34, stroke: false, fillColor: color, fillOpacity: 0.5 })
           .on('click', () => cb.current.onSelectKeys([m.location_key], 'marker'))
@@ -167,9 +179,17 @@ export default function WorkbenchMap(props: Props) {
         zoomToBoundsOnClick: false,
         showCoverageOnHover: false,
         spiderfyOnMaxZoom: false,
-        // 群集依子標記的加權中位單價上色；全是成屋時用空心樣式
+        // 群集依子標記的加權中位單價上色；全是成屋時用空心樣式；只看解約時改成紅色「✕ 解約筆數」
         iconCreateFunction: (c: { getAllChildMarkers: () => L.Marker[] }) => {
-          const all = c.getAllChildMarkers().flatMap(mk => dataOf.get(mk) ?? [])
+          const everything = c.getAllChildMarkers().flatMap(mk => dataOf.get(mk) ?? [])
+          const nCancel = cancelSum(everything)
+          if (cancelMode === 'only') {
+            return Lx.divIcon({
+              html: `<div class="wb-cluster wb-cancel" title="${everything.length} 個建案・解約 ${nCancel} 筆"><b>✕ ${nCancel}</b><span>${everything.length} 案</span></div>`,
+              className: '', iconSize: Lx.point(46, 46),
+            })
+          }
+          const all = everything.filter(m => !m.cancel_only)
           const presale = all.filter(m => m.case_type === '預售')
           const basis = presale.length ? presale : all
           const med = weightedMedianPrice(basis)
@@ -179,7 +199,7 @@ export default function WorkbenchMap(props: Props) {
             ? `background:var(--surface-overlay);color:var(--text-strong);border-color:${color}`
             : `background:${color};color:${textOnColor(color)}`
           return Lx.divIcon({
-            html: `<div class="wb-cluster${hollow ? ' wb-hollow' : ''}" style="${style}" title="${all.length} 個地點・中位 ${med?.toFixed(1) ?? '—'} 萬/坪"><b>${med != null ? med.toFixed(1) : '—'}</b><span>${all.length}</span></div>`,
+            html: `<div class="wb-wrap wb-wrap-c"><div class="wb-cluster${hollow ? ' wb-hollow' : ''}" style="${style}" title="${everything.length} 個地點・中位 ${med?.toFixed(1) ?? '—'} 萬/坪"><b>${med != null ? med.toFixed(1) : '—'}</b><span>${everything.length}</span></div>${cancelMode === 'with' ? badge(nCancel) : ''}</div>`,
             className: '', iconSize: Lx.point(46, 46),
           })
         },
@@ -195,7 +215,7 @@ export default function WorkbenchMap(props: Props) {
 
       for (const group of groups.values()) {
         const single = group.length === 1
-        const html = single ? chipHtml(group[0], range) : pillHtml(group, range)
+        const html = single ? chipHtml(group[0], range, cancelMode) : pillHtml(group, range, cancelMode)
         const mk = Lx.marker([group[0].lat, group[0].lon], {
           icon: Lx.divIcon({ html, className: '', iconSize: Lx.point(single ? 48 : 96, 24), iconAnchor: Lx.point(single ? 24 : 48, 12) }),
           title: single ? group[0].display_name : `${group.length} 個建案共用同一個路段代表點`,
@@ -213,7 +233,7 @@ export default function WorkbenchMap(props: Props) {
 
     reapplyHl.current()
     return () => offZoom.forEach(f => f())
-  }, [ready, markers, range, viewMode])
+  }, [ready, markers, range, viewMode, cancelMode])
 
   /* ── 高亮：選取＝黃銅外框，滑鼠停留＝放大 ── */
   useEffect(() => {
@@ -327,18 +347,28 @@ export default function WorkbenchMap(props: Props) {
       {/* 圖例 */}
       <div className="wb-float wb-legend" style={{ position: 'absolute', left: 12, bottom: 12, zIndex: 1000, padding: '8px 10px', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 5, maxWidth: 'calc(100% - 80px)' }}>
         <span style={{ color: 'var(--text-strong)', fontWeight: 600 }}>
-          {viewMode === 'heat' ? '預售單價（萬/坪）' : '中位單價（萬/坪）'}
+          {cancelMode === 'only' ? '預售解約' : viewMode === 'heat' ? '預售單價（萬/坪）' : '中位單價（萬/坪）'}
         </span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span className="mono">{range[0] ? range[0].toFixed(0) : '—'}</span>
-          <span style={{ width: 96, height: 7, borderRadius: 4, background: priceGradientCss() }} />
-          <span className="mono">{range[1] ? `${range[1].toFixed(0)}+` : '—'}</span>
-        </div>
-        {viewMode === 'marker' && (
+        {/* 只看解約時標記不依單價上色，色階不顯示 */}
+        {cancelMode !== 'only' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span className="mono">{range[0] ? range[0].toFixed(0) : '—'}</span>
+            <span style={{ width: 96, height: 7, borderRadius: 4, background: priceGradientCss() }} />
+            <span className="mono">{range[1] ? `${range[1].toFixed(0)}+` : '—'}</span>
+          </div>
+        )}
+        {viewMode === 'marker' && cancelMode !== 'only' && (
           <div className="wb-legend-extra" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <span><i className="wb-dot" />預售</span>
             <span><i className="wb-dot wb-dot-hollow" />成屋</span>
             <span><i className="wb-pill-key" />同點多案</span>
+          </div>
+        )}
+        {cancelMode !== 'off' && (
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', color: 'var(--negative)' }}>
+            {cancelMode === 'with' && <span><i className="wb-cbadge-key">3</i>解約筆數</span>}
+            <span><i className="wb-cancel-key">✕</i>{cancelMode === 'with' ? '只有解約的建案' : '解約筆數'}</span>
+            <span style={{ color: 'var(--text-faint)' }}>依簽約日篩選</span>
           </div>
         )}
         <span style={{ color: 'color-mix(in srgb, var(--warning) 50%, var(--text-strong))', lineHeight: 1.4 }}>
@@ -376,6 +406,19 @@ export default function WorkbenchMap(props: Props) {
         .wb-cluster.wb-hollow { border-width:3px; }
         .wb-cluster b { font-size:12px; font-weight:700; }
         .wb-cluster span { font-size:9.5px; opacity:.85; }
+        /* 解約：成交標記右上角紅色數字、只有解約的建案用紅色虛框 */
+        .wb-wrap { position:relative; display:inline-block; }
+        .wb-wrap-c { width:100%; height:100%; }
+        .wb-cbadge { position:absolute; top:-7px; right:-9px; min-width:16px; height:16px; padding:0 4px; border-radius:8px;
+          background:var(--negative); color:#fff; border:1.5px solid #fff; font:700 10px/13px var(--font-mono); text-align:center;
+          box-shadow:0 1px 3px rgba(0,0,0,.35); pointer-events:none; }
+        .wb-chip.wb-cancel, .wb-pill.wb-cancel { background:#fff; color:var(--negative); border:2px dashed var(--negative); }
+        .wb-pill.wb-cancel span { color:var(--negative); }
+        .wb-cluster.wb-cancel { background:#fff; color:var(--negative); border:3px solid var(--negative); }
+        .wb-cbadge-key, .wb-cancel-key { display:inline-flex; align-items:center; justify-content:center; margin-right:4px; vertical-align:-2px;
+          font-style:normal; font:700 9px/1 var(--font-mono); }
+        .wb-cbadge-key { min-width:14px; height:14px; border-radius:7px; background:var(--negative); color:#fff; }
+        .wb-cancel-key { width:16px; height:12px; border-radius:6px; border:1.5px dashed var(--negative); color:var(--negative); background:#fff; }
         .wb-heat-label { color:#fff; font:700 11px/1 var(--font-mono); text-align:center; white-space:nowrap; text-shadow:0 1px 3px rgba(0,0,0,.85); }
         /* 選取＝黃銅外框（互動色），滑鼠停留＝放大 */
         .is-hl { outline: 3px solid var(--accent); outline-offset: 2px; }

@@ -3,6 +3,7 @@
  */
 import { escapeSqlString, type RocDateRange } from '@/lib/filters'
 import { cachedQuery, type Row } from './client'
+import { unitKeySql } from './cancellations'
 
 /**
  * 建案排行（預售 + 成屋 UNION）
@@ -130,15 +131,38 @@ export function fetchCaseDetail(opts: {
   const safeDistrict = escapeSqlString(opts.district)
 
   if (opts.caseType === 'presale') {
+    // 同一戶（棟號＋樓層）之前有解約紀錄的，帶出解約日與這次單價相對原約的價差，明細標「此戶曾解約」
     return cachedQuery(`
-      SELECT ${DETAIL_COLS}
-      FROM transactions
-      WHERE district = '${safeDistrict}'
-        AND lower(btrim(project_name)) = lower(btrim('${safeName}'))
-        AND is_presale = true
-        AND unit_price_sqm > 0
-      ORDER BY transaction_date DESC
-      LIMIT 500
+      WITH d AS (
+        SELECT ${DETAIL_COLS},
+               district        AS _district,
+               project_name    AS _project_name,
+               unit_price_sqm  AS _ups,
+               ${unitKeySql('transactions')} AS _ukey
+        FROM transactions
+        WHERE district = '${safeDistrict}'
+          AND lower(btrim(project_name)) = lower(btrim('${safeName}'))
+          AND is_presale = true
+          AND unit_price_sqm > 0
+        ORDER BY transaction_date DESC
+        LIMIT 500
+      )
+      SELECT d.*,
+             pc.cancel_date AS prior_cancel_date,
+             CASE WHEN pc.unit_price_sqm > 0
+               THEN ROUND(((d._ups / pc.unit_price_sqm - 1) * 100)::numeric, 1) END AS prior_cancel_diff_pct
+      FROM d
+      LEFT JOIN LATERAL (
+        SELECT c.cancel_date, c.unit_price_sqm
+        FROM presale_cancellations c
+        WHERE c.district = d._district
+          AND lower(btrim(c.project_name)) = lower(btrim(d._project_name))
+          AND ${unitKeySql('c')} = d._ukey
+          AND c.transaction_date <= d.transaction_date
+        ORDER BY c.transaction_date DESC
+        LIMIT 1
+      ) pc ON true
+      ORDER BY d.transaction_date DESC
     `)
   }
 

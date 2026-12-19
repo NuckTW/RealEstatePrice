@@ -1,7 +1,9 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { FilterValues } from './FilterBar'
+import CancellationSection, { CancellationSummaryLine, type CaseCancellations } from './CancellationSection'
+import { rocYmd, signedPct } from '@/lib/cancellation'
 
 interface DetailRow {
   transaction_date: string
@@ -24,6 +26,9 @@ interface DetailRow {
   parking_area: number | null
   bathrooms: number | null
   living_rooms: number | null
+  /** 預售：同一戶之前有解約紀錄時的解約日、這次單價相對原約的價差（%） */
+  prior_cancel_date?: string | null
+  prior_cancel_diff_pct?: number | null
 }
 
 interface Props {
@@ -37,6 +42,8 @@ interface Props {
   embedded?: boolean
   /** 標頭下方的額外操作（例如「在地圖上看」） */
   actions?: ReactNode
+  /** 標題正下方的補充說明（例如成屋的推估建案名） */
+  subtitle?: ReactNode
 }
 
 function rocDate(iso: string) {
@@ -163,7 +170,7 @@ function ExpandedDetail({ row, caseType }: { row: DetailRow; caseType: 'presale'
 }
 
 /* ── 主元件 ──────────────────────────────────────────────────── */
-export default function CaseDetailPanel({ open, caseName, caseType, district, filters, onClose, embedded = false, actions }: Props) {
+export default function CaseDetailPanel({ open, caseName, caseType, district, filters, onClose, embedded = false, actions, subtitle }: Props) {
   // query 當作資料的識別鍵；rows/loading 由「手上的資料是否對應目前的 query」推導，
   // 不在 effect 裡同步呼叫 setState（會被 react-hooks/set-state-in-effect 判違規）
   const query = useMemo(() => {
@@ -179,8 +186,9 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
     return p.toString()
   }, [open, caseName, caseType, district, filters])
 
-  const [result, setResult] = useState<{ query: string; rows: DetailRow[] } | null>(null)
+  const [result, setResult] = useState<{ query: string; rows: DetailRow[]; cancellations: CaseCancellations | null } | null>(null)
   const rows = query && result?.query === query ? result.rows : []
+  const cancellations = query && result?.query === query ? result.cancellations : null
   const loading = !!query && result?.query !== query
   const [expanded, setExpanded] = useState<number | null>(null)
 
@@ -191,12 +199,12 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
       .then(r => r.json())
       .then(j => {
         if (cancelled) return
-        setResult({ query, rows: j.rows ?? [] })
+        setResult({ query, rows: j.rows ?? [], cancellations: j.cancellations ?? null })
         setExpanded(null)
       })
       .catch(() => {
         if (cancelled) return
-        setResult({ query, rows: [] })
+        setResult({ query, rows: [], cancellations: null })
         setExpanded(null)
       })
     return () => { cancelled = true }
@@ -275,6 +283,7 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
               margin: 0, fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)',
               color: 'var(--text-strong)', fontFamily: 'var(--font-sans)',
             }}>{caseName}</h2>
+            {subtitle && <div style={{ marginTop: 4, fontSize: 'var(--text-xs)', fontFamily: 'var(--font-sans)' }}>{subtitle}</div>}
             {!loading && rows.length > 0 && (
               <p style={{ margin: '4px 0 0', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', fontFamily: 'var(--font-sans)' }}>
                 共 {rows.length} 筆交易紀錄
@@ -282,6 +291,7 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
                 <span style={{ color: 'var(--text-faint)', marginLeft: 4 }}>· 點擊列可展開詳情</span>
               </p>
             )}
+            {!loading && cancellations && <CancellationSummaryLine data={cancellations} />}
             {actions && <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>{actions}</div>}
           </div>
           <button
@@ -311,7 +321,10 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
             </div>
           )}
 
-          {!loading && rows.length === 0 && (
+          {/* 預售解約紀錄：放在成交明細上面，不受篩選列期間影響 */}
+          {!loading && cancellations && <CancellationSection data={cancellations} hasDeals={rows.length > 0} />}
+
+          {!loading && rows.length === 0 && !cancellations?.rows.length && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: 128, gap: 8, color: 'var(--text-faint)', fontSize: 'var(--text-base)' }}>
               <span style={{ fontSize: 'var(--text-2xl)', opacity: 0.3 }}>◌</span>
               <span style={{ fontFamily: 'var(--font-sans)' }}>無交易紀錄</span>
@@ -338,9 +351,8 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
               </thead>
               <tbody>
                 {rows.map((row, i) => (
-                  <>
+                  <Fragment key={i}>
                     <tr
-                      key={i}
                       onClick={() => setExpanded(expanded === i ? null : i)}
                       style={{
                         borderBottom: '1px solid var(--border-card)',
@@ -370,6 +382,15 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
                         {row.unit_number
                           ? <span style={{ color: 'var(--accent-tint)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-3xs)', fontWeight: 600 }}>{row.unit_number}</span>
                           : <span style={{ color: 'var(--text-faint)' }}>—</span>}
+                        {row.prior_cancel_date && (
+                          <span title={`這一戶在 ${rocYmd(row.prior_cancel_date)} 解約過，這次單價較原約 ${signedPct(row.prior_cancel_diff_pct)}`}
+                            style={{
+                              marginLeft: 6, padding: '0 6px', borderRadius: 999, fontFamily: 'var(--font-sans)', fontSize: 'var(--text-3xs)',
+                              color: 'var(--negative)', border: '1px solid color-mix(in srgb, var(--negative) 45%, transparent)',
+                            }}>
+                            曾解約{row.prior_cancel_diff_pct != null ? ` ${signedPct(row.prior_cancel_diff_pct)}` : ''}
+                          </span>
+                        )}
                       </td>
 
                       {/* 樓層 */}
@@ -419,7 +440,7 @@ export default function CaseDetailPanel({ open, caseName, caseType, district, fi
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>
