@@ -7,6 +7,7 @@ import SupplyPanel from '@/components/SupplyPanel'
 import { useGlobalFilters } from '@/hooks/useGlobalFilters'
 import MarketOverview from './MarketOverview'
 import MarketQuarterly from './MarketQuarterly'
+import MarketCancellations from './MarketCancellations'
 
 const SECTIONS = [
   { id: 'summary',  label: '總覽',     desc: '全市住宅、季粒度（不受篩選列影響）：成屋 vs 預售的量、價、同口徑價差與型態組成' },
@@ -14,6 +15,7 @@ const SECTIONS = [
   { id: 'trend',    label: '趨勢比較', desc: '多行政區並列比較單價、總價、面積、車位、交易量（以篩選列的期間與行政區為起點，可在下方另外調整）' },
   { id: 'index',    label: '價格指數', desc: '全市／建物型態／行政區住宅價格指數（基期 110 年 1 月 = 100）' },
   { id: 'supply',   label: '供給',     desc: '建照・使照核發量疊上成交量，以及各區待售新成屋' },
+  { id: 'cancel',   label: '預售解約', desc: '全市預售解約（不受篩選列影響）：每季解約件數、依簽約季的解約率、各行政區；逐筆名單在建案頁' },
 ] as const
 
 function Section({ id, title, desc, children }: { id: string; title: string; desc: string; children: ReactNode }) {
@@ -84,6 +86,7 @@ export default function MarketSections() {
         </Section>
         <Section {...sec('index')}><div style={{ margin: '0 -20px' }}><PriceIndexPanel /></div></Section>
         <Section {...sec('supply')}><div style={{ margin: '0 -20px' }}><SupplyPanel /></div></Section>
+        <Section {...sec('cancel')}><MarketCancellations /></Section>
       </div>
 
       <p style={{ marginTop: 40, paddingTop: 16, borderTop: '1px solid var(--border-card)', fontSize: 'var(--text-2xs)', color: 'var(--text-faint)', textAlign: 'center' }}>

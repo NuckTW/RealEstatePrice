@@ -113,3 +113,92 @@ export function gapNote(gaps: CancelGap[] | undefined): string | null {
 /** 解約率口徑說明（建案頁、明細面板共用） */
 export const CANCEL_RATE_NOTE =
   `解約率＝解約戶數 ÷ ${rocYm(CANCEL_DATA_FROM)} 以後簽約的成交戶數（含解約戶；同一戶解約後再賣只算一次）。官方 113 年第 1 季起才揭露解約情形，更早的簽約看不出是否解約。`
+
+// ── 解約名單總表、市場頁解約段落（/api/cancellations） ─────────────────
+
+/** 名單的一筆：單筆解約＋建案資訊 */
+export interface CancelListRow extends CancelRow {
+  district: string
+  project_name: string
+  building_type: string | null
+}
+
+/** 行政區 × 簽約季：簽約件數與後來解約的件數（CANCEL_DATA_FROM 以後簽約，一份合約一件） */
+export interface SignedCell {
+  district: string
+  q: string
+  signed: number
+  cancels: number
+}
+
+export interface CancellationsResponse {
+  rows: CancelListRow[]
+  signed: SignedCell[]
+  meta: CancelMeta
+  /** 預售成交資料最晚的簽約日 */
+  dataTo: string | null
+}
+
+const num = (v: unknown): number | null => (v == null || v === '' ? null : Number(v))
+
+/** 資料庫一列 → CancelListRow（數字欄位轉 number） */
+export function toCancelListRow(r: Record<string, unknown>): CancelListRow {
+  return {
+    serial_number:      String(r.serial_number),
+    district:           String(r.district ?? ''),
+    project_name:       String(r.project_name ?? ''),
+    building_type:      (r.building_type as string | null) ?? null,
+    transaction_date:   String(r.transaction_date ?? ''),
+    cancel_date:        (r.cancel_date as string | null) ?? null,
+    hold_days:          num(r.hold_days),
+    unit_number:        (r.unit_number as string | null) ?? null,
+    floor:              (r.floor as string | null) ?? null,
+    total_floors:       num(r.total_floors),
+    rooms:              Number(r.rooms ?? 0),
+    area:               num(r.area),
+    unit_price:         num(r.unit_price),
+    total_price:        num(r.total_price),
+    cancel_note:        (r.cancel_note as string | null) ?? null,
+    resale_date:        (r.resale_date as string | null) ?? null,
+    resale_unit_price:  num(r.resale_unit_price),
+    resale_total_price: num(r.resale_total_price),
+    resale_diff_pct:    num(r.resale_diff_pct),
+  }
+}
+
+/** ISO 日期加減天數 */
+export function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
+/** 簽約到解約的典型天數（實測中位數約 179 天），判斷簽約季的解約率是否偏低用 */
+export const TYPICAL_HOLD_DAYS = 180
+
+/**
+ * 依簽約季算的解約率是否明顯偏低：
+ *  - 簽約後約半年（典型解約時間）落在官方空窗裡或之後 → 這段期間的解約沒揭露
+ *  - 簽約後還不到半年就到資料最後一天 → 還沒走到解約高峰
+ */
+export function signQuarterUnderstated(qStart: string, gaps: CancelGap[], dataTo: string | null): boolean {
+  const probe = addDays(qStart, TYPICAL_HOLD_DAYS)
+  if (dataTo && probe > dataTo) return true
+  return gaps.some(g => probe > g.from && qStart < g.to)
+}
+
+/** 名單轉 CSV（含 BOM，Excel 直接開不會亂碼） */
+export function cancellationsCsv(rows: CancelListRow[]): string {
+  const head = ['行政區', '建案', '建物型態', '棟號', '樓層', '總樓層', '房數', '坪數', '簽約日', '解約日', '持有天數',
+    '原約單價(萬/坪)', '原約總價(萬)', '再售日', '再售單價(萬/坪)', '再售總價(萬)', '再售價差(%)', '解約情形（官方原文）', '申報序號']
+  const cell = (v: unknown) => {
+    const s = v == null ? '' : String(v)
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  }
+  const lines = rows.map(r => [
+    r.district, r.project_name, r.building_type, r.unit_number, r.floor, r.total_floors, r.rooms || '', r.area,
+    r.transaction_date, r.cancel_date, r.hold_days, r.unit_price, r.total_price,
+    r.resale_date, r.resale_unit_price, r.resale_total_price, r.resale_diff_pct, r.cancel_note, r.serial_number,
+  ].map(cell).join(','))
+  return '\uFEFF' + [head.join(','), ...lines].join('\r\n')
+}
