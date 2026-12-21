@@ -38,6 +38,12 @@ python scripts/revalidate_cache.py
 
 需要 `.env.local` 有 `REVALIDATE_SECRET`（與 Vercel 環境變數相同）。沒跑的話新資料最多 1 小時後才會出現。
 
+本機已登入 Vercel CLI 時也可以改用下面這行（不需要 `REVALIDATE_SECRET`，2026-12-21 在正式站實測有效）：
+
+```bash
+vercel cache invalidate --tag transactions --yes
+```
+
 ---
 
 ## 技術架構
