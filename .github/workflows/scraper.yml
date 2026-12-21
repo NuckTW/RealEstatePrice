@@ -44,5 +44,5 @@ jobs:
       - name: Revalidate site cache
         if: ${{ !cancelled() }}
         env:
-          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python scripts/revalidate_cache.py

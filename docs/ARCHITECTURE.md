@@ -96,12 +96,13 @@ flowchart TB
 - **金鑰輪替注意**：`SUPABASE_SERVICE_ROLE_KEY` 必須同步更新三處——本機 `.env.local`、
   Vercel 環境變數、GitHub repo secrets。漏更新 GitHub secret 時 workflow 仍顯示成功
   （寫入錯誤不會讓 job fail），需查 log 中的「寫入」字樣確認。
+  例外：GitHub 與 Vercel 的金鑰不一致時，最後的清快取步驟會回 401 並讓 job 變紅，可當作漏同步的警示。
 - **座標補齊（`building_locations`）**：新交易帶來的新地址/新建案沒有座標就不會出現在地圖上
   （個案統計等不需座標的頁面不受影響）。`fetch_locations_v2.py`（Mapbox geocoding）已排進
   每次月度更新的倒數第二步，增量模式——已有座標的 `location_key` 自動跳過，只查新地址。
   需要 `MAPBOX_TOKEN`（repo secret，免費額度 10 萬次/月）。
 - **清快取**：網站查詢以 `unstable_cache` 快取 1 小時。workflow 最後一步跑 `scripts/revalidate_cache.py`
-  （前面步驟失敗也照跑），對 `/api/revalidate` 帶 `REVALIDATE_SECRET` 讓 `transactions` 標籤立即失效。
+  （前面步驟失敗也照跑），對 `/api/revalidate` 送出用 `SUPABASE_SERVICE_ROLE_KEY` 算的 HMAC 簽章（不另設密鑰、金鑰本身不送出），讓 `transactions` 標籤立即失效。
   本機手動跑爬蟲或改資料後也要手動跑一次，否則最多 1 小時後才會看到新資料。
   （實例：2026-12-21 本機補跑後資料庫已有 115/11 預售 68 筆，正式站地圖卻回 0 個點，就是快取未失效。）
 

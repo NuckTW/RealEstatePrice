@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { revalidateTag } from 'next/cache'
 import { TRANSACTIONS_CACHE_TAG } from '@/lib/queries/client'
@@ -8,10 +8,14 @@ import { TRANSACTIONS_CACHE_TAG } from '@/lib/queries/client'
  *
  * 呼叫端：
  * - GitHub Actions：scraper.yml、tnh-opendata.yml 最後一步跑 scripts/revalidate_cache.py
- * - 本機手動跑爬蟲後：python scripts/revalidate_cache.py（讀 .env.local 的 REVALIDATE_SECRET）
+ * - 本機手動跑爬蟲後：python scripts/revalidate_cache.py
  *
- * 驗證：Authorization: Bearer <REVALIDATE_SECRET>。
- * 和 keepalive 不同，沒設定密鑰時整支關閉（回 503），避免任何人都能讓快取全部失效、灌爆資料庫。
+ * 驗證：不另設密鑰，沿用 Vercel、GitHub secrets、本機 .env.local 本來就有的 SUPABASE_SERVICE_ROLE_KEY。
+ * 呼叫端不送出金鑰本身，而是送「時間戳＋HMAC 簽章」：
+ *   X-Revalidate-Timestamp: <Unix 秒>
+ *   X-Revalidate-Signature: hex(HMAC-SHA256(SUPABASE_SERVICE_ROLE_KEY, "revalidate:<Unix 秒>"))
+ * 這裡用自己那把重算比對；時間差超過 5 分鐘就拒絕，舊簽章不能拿來重放。
+ * 金鑰輪替時照原本的三處同步（見 docs/ARCHITECTURE.md），不需要多管一把。
  *
  * 為什麼用 { expire: 0 } 而不是文件推薦的 'max'：
  * 'max' 是 stale-while-revalidate，標記過期後「下一個」請求仍拿到舊資料、背景才重查。
@@ -21,19 +25,26 @@ import { TRANSACTIONS_CACHE_TAG } from '@/lib/queries/client'
  */
 export const dynamic = 'force-dynamic'
 
-/** 用固定時間比對，避免從回應時間猜出密鑰 */
-function isAuthorized(req: NextRequest, secret: string): boolean {
-  const got = Buffer.from(req.headers.get('authorization') ?? '')
-  const expected = Buffer.from(`Bearer ${secret}`)
-  return got.length === expected.length && timingSafeEqual(got, expected)
+/** 簽章有效時間（秒）：容許呼叫端與 Vercel 的時鐘誤差 */
+const MAX_SKEW_SEC = 300
+
+/** 驗證時間戳與 HMAC 簽章；用固定時間比對，避免從回應時間猜出簽章 */
+function isAuthorized(req: NextRequest, key: string): boolean {
+  const ts = req.headers.get('x-revalidate-timestamp') ?? ''
+  const sig = req.headers.get('x-revalidate-signature') ?? ''
+  if (!/^\d{9,12}$/.test(ts) || !/^[0-9a-f]{64}$/.test(sig)) return false
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > MAX_SKEW_SEC) return false
+
+  const expected = createHmac('sha256', key).update(`revalidate:${ts}`).digest()
+  return timingSafeEqual(Buffer.from(sig, 'hex'), expected)
 }
 
 export async function POST(req: NextRequest) {
-  const secret = process.env.REVALIDATE_SECRET
-  if (!secret) {
-    return NextResponse.json({ error: 'REVALIDATE_SECRET 未設定' }, { status: 503 })
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!key) {
+    return NextResponse.json({ error: 'SUPABASE_SERVICE_ROLE_KEY 未設定' }, { status: 503 })
   }
-  if (!isAuthorized(req, secret)) {
+  if (!isAuthorized(req, key)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
 

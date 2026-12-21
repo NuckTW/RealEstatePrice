@@ -36,9 +36,9 @@
 python scripts/revalidate_cache.py
 ```
 
-需要 `.env.local` 有 `REVALIDATE_SECRET`（與 Vercel 環境變數相同）。沒跑的話新資料最多 1 小時後才會出現。
+不需要另設密鑰：腳本用 `.env.local` 本來就有的 `SUPABASE_SERVICE_ROLE_KEY` 算簽章（金鑰本身不送出）。沒跑的話新資料最多 1 小時後才會出現。
 
-本機已登入 Vercel CLI 時也可以改用下面這行（不需要 `REVALIDATE_SECRET`，2026-12-21 在正式站實測有效）：
+本機已登入 Vercel CLI 時也可以改用下面這行（2026-12-21 在正式站實測有效）：
 
 ```bash
 vercel cache invalidate --tag transactions --yes
@@ -87,7 +87,6 @@ SUPABASE_SERVICE_ROLE_KEY=      # Supabase 服務金鑰（伺服器端專用）
 GEMINI_API_KEY=                 # Google Gemini API 金鑰
 GEMINI_MODEL=                   # 選填，預設 gemini-3.5-flash-lite
 CHAT_PASSWORD=                  # AI 問答密碼閘（未設定則功能回 503）
-REVALIDATE_SECRET=              # 清快取 API 的密鑰（Vercel、GitHub secrets、本機 .env.local 三處要相同）
 ```
 
 ---

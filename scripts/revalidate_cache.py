@@ -12,12 +12,17 @@
   - 本機手動跑任何會寫入 Supabase 的腳本後（fetch_latest.py、fetch_locations_v2.py、
     回填／清理腳本、在 SQL Editor 手動改資料）都要手動跑一次
 
-環境變數（本機放 .env.local；Actions 放 repo secrets）：
-  REVALIDATE_SECRET  必填，要和 Vercel 環境變數的 REVALIDATE_SECRET 相同
-  SITE_URL           選填，預設正式站網址
+驗證不需要另設密鑰：用爬蟲本來就有的 SUPABASE_SERVICE_ROLE_KEY 算 HMAC 簽章（金鑰本身不送出），
+網站端用 Vercel 上同一把金鑰重算比對，5 分鐘內有效（詳見 src/app/api/revalidate/route.ts）。
+
+環境變數（本機放 .env.local；Actions 放 repo secrets，皆已存在）：
+  SUPABASE_SERVICE_ROLE_KEY  必填，要和 Vercel 上的相同（金鑰輪替本來就要三處同步）
+  SITE_URL                   選填，預設正式站網址
 """
 
 import argparse
+import hashlib
+import hmac
 import os
 import sys
 import time
@@ -39,17 +44,23 @@ def gha_annotation(level: str, msg: str):
         print(msg)
 
 
-def revalidate(site_url: str, secret: str) -> bool:
+def signed_headers(key: str) -> dict:
+    """時間戳＋HMAC-SHA256 簽章；每次送出前重算，重試時才不會用到過期的時間戳。"""
+    ts = str(int(time.time()))
+    sig = hmac.new(key.encode(), f'revalidate:{ts}'.encode(), hashlib.sha256).hexdigest()
+    return {'X-Revalidate-Timestamp': ts, 'X-Revalidate-Signature': sig}
+
+
+def revalidate(site_url: str, key: str) -> bool:
     """呼叫 /api/revalidate；成功回 True。401/404/503 這類設定問題不重試。"""
     url = site_url.rstrip('/') + '/api/revalidate'
-    headers = {'Authorization': f'Bearer {secret}'}
 
     for attempt, wait in enumerate((0, *RETRY_WAITS), start=1):
         if wait:
             print(f'  {wait} 秒後重試（第 {attempt} 次）…')
             time.sleep(wait)
         try:
-            resp = requests.post(url, headers=headers, timeout=30)
+            resp = requests.post(url, headers=signed_headers(key), timeout=30)
         except requests.RequestException as e:
             print(f'  連線失敗：{e}')
             continue
@@ -58,10 +69,11 @@ def revalidate(site_url: str, secret: str) -> bool:
             print(f'✅ 快取已失效：{resp.text}')
             return True
         if resp.status_code == 401:
-            gha_annotation('error', '清快取失敗（401）：REVALIDATE_SECRET 與 Vercel 環境變數不一致')
+            gha_annotation('error', '清快取失敗（401）：SUPABASE_SERVICE_ROLE_KEY 與 Vercel 上的不一致'
+                                    '（金鑰輪替漏更新？），或本機時間與標準時間差超過 5 分鐘')
             return False
         if resp.status_code == 503:
-            gha_annotation('error', '清快取失敗（503）：Vercel 沒有設定 REVALIDATE_SECRET（設定後要重新部署）')
+            gha_annotation('error', '清快取失敗（503）：Vercel 沒有設定 SUPABASE_SERVICE_ROLE_KEY')
             return False
         if resp.status_code == 404:
             gha_annotation('error', f'清快取失敗（404）：{url} 不存在，網站可能還沒部署這支 API')
@@ -78,14 +90,13 @@ def main():
                         help=f'網站網址（預設 {DEFAULT_SITE_URL}）')
     args = parser.parse_args()
 
-    secret = os.environ.get('REVALIDATE_SECRET', '').strip()
-    if not secret:
-        # 還沒設定 secret 時不讓整個 job 變紅（資料已寫入），但留下明顯警告
-        gha_annotation('warning', '未設定 REVALIDATE_SECRET，略過清快取；網站最多 1 小時後才會顯示新資料')
-        return
+    key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY', '').strip()
+    if not key:
+        gha_annotation('error', '未設定 SUPABASE_SERVICE_ROLE_KEY，無法清快取（本機請檢查 .env.local）')
+        sys.exit(1)
 
     print(f'清快取：{args.url}')
-    if not revalidate(args.url, secret):
+    if not revalidate(args.url, key):
         sys.exit(1)
 
 
