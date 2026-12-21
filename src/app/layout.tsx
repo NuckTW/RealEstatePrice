@@ -4,7 +4,8 @@ import SiteShell from "@/components/shell/SiteShell";
 import { fetchMeta } from "@/lib/queries/kpi";
 
 // 資料最新月由 layout 查一次、透過 SiteShell 給所有頁面（預設篩選期間跟著它）。
-// scraper 每月 1、11、21 日才更新，每小時重產一次就夠，與 cachedQuery 的快取一致。
+// scraper 每月 1、11、21 日才更新，每小時重產一次就夠，與 cachedQuery 的快取一致；
+// 資料寫完後 /api/revalidate 清 transactions 標籤時，用到 cachedQuery 的頁面也會一起重產。
 export const revalidate = 3600;
 
 /** 資料最新交易日（西元 YYYY-MM-DD）；查詢失敗回 null，預設期間會退回今天所在月份 */

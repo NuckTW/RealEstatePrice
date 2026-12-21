@@ -27,6 +27,16 @@
 ### 資料自動更新
 - GitHub Actions 每月 1 日、11 日、21 日自動抓取內政部最新實價登錄資料
 - GitHub Actions 每月 3 日自動抓取公會開放資料（建照、使照、新建餘屋）
+- 兩支 workflow 最後一步會呼叫 `/api/revalidate` 讓網站快取立即失效，新資料不用等 1 小時快取到期
+
+### 本機手動更新資料後要清快取
+網站查詢有 1 小時快取。本機手動跑爬蟲或任何寫入 Supabase 的腳本（`fetch_latest.py`、`fetch_locations_v2.py`、回填／清理腳本、在 SQL Editor 改資料）之後，在專案根目錄執行：
+
+```bash
+python scripts/revalidate_cache.py
+```
+
+需要 `.env.local` 有 `REVALIDATE_SECRET`（與 Vercel 環境變數相同）。沒跑的話新資料最多 1 小時後才會出現。
 
 ---
 
@@ -71,6 +81,7 @@ SUPABASE_SERVICE_ROLE_KEY=      # Supabase 服務金鑰（伺服器端專用）
 GEMINI_API_KEY=                 # Google Gemini API 金鑰
 GEMINI_MODEL=                   # 選填，預設 gemini-3.5-flash-lite
 CHAT_PASSWORD=                  # AI 問答密碼閘（未設定則功能回 503）
+REVALIDATE_SECRET=              # 清快取 API 的密鑰（Vercel、GitHub secrets、本機 .env.local 三處要相同）
 ```
 
 ---
