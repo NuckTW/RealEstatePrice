@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { checkAccess } from '@/lib/aiGuard'
 import { cachedQuery } from '@/lib/queries/client'
-import { listBatches } from '@/lib/reportBuild'
+import { asOfDate, listBatches, listMonths } from '@/lib/reportBuild'
 
 /**
  * 網站上的「建立報表」：驗密碼（與 AI 問答同一組）→ 觸發 GitHub Actions 的 reports.yml。
  * 凍結存檔、印 PDF、上傳 Google Drive 都在 Actions 跑（scripts/reports/run.ts），網站只負責觸發與查進度。
  *
- *   POST { date }          觸發該批；已經有報表在排隊或執行就不重複觸發（409）
+ *   POST { date } 或 { month }  觸發該批旬報或該月月報；已經有報表在排隊或執行就不重複觸發（409）
  *   GET  ?since=<ISO 時間>  查 since 之後從網站觸發的那次執行狀態（前端每 15 秒問一次）
  *
  * 需要 Vercel 環境變數 GITHUB_DISPATCH_TOKEN：GitHub fine-grained token，
@@ -53,17 +53,22 @@ export async function POST(req: NextRequest) {
   const denied = guard(req)
   if (denied) return denied
   try {
-    const { date } = (await req.json().catch(() => ({}))) as { date?: unknown }
-    // 只接受真的存在的批次（同時擋掉亂填的輸入）
+    const { date, month } = (await req.json().catch(() => ({}))) as { date?: unknown; month?: unknown }
+    // 只接受真的存在的批次、可以出月報的月份（同時擋掉亂填的輸入）
     const batches = await listBatches(cachedQuery)
-    if (typeof date !== 'string' || !batches.some(b => b.date === date)) {
-      return NextResponse.json({ error: '查無這個批次' }, { status: 400 })
+    let inputs: { date: string } | { month: string }
+    if (typeof month === 'string') {
+      if (!batches.length || !listMonths(asOfDate(batches)).includes(month)) return NextResponse.json({ error: '查無這個月份的月報' }, { status: 400 })
+      inputs = { month }
+    } else {
+      if (typeof date !== 'string' || !batches.some(b => b.date === date)) return NextResponse.json({ error: '查無這個批次' }, { status: 400 })
+      inputs = { date }
     }
     const busy = (await recentRuns()).find(r => r.status !== 'completed')
     if (busy) return NextResponse.json({ error: `已經有報表在產生中（${busy.display_title}），完成後再試` }, { status: 409 })
 
     const since = new Date().toISOString()
-    const res = await gh('/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { date } }) })
+    const res = await gh('/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main', inputs }) })
     if (res.status !== 204) {
       console.error('[/api/reports/build] dispatch', res.status, await res.text())
       return NextResponse.json({ error: `GitHub 拒絕觸發（${res.status}）` }, { status: 502 })

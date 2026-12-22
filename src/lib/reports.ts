@@ -53,8 +53,10 @@ export type LandClass = 'res' | 'com' | 'ind' | 'nind' | 'nbld' | 'uagr' | 'nagr
 /** ok＝可比筆數；p25/p50/p75＝地坪單價（萬/坪）、ping＝面積中位數（坪），都只算可比的 */
 export interface LandStat { cls: LandClass; n: number; ok: number; p25: number | null; p50: number | null; p75: number | null; ping: number | null }
 export interface AreaContent {
-  /** 基準用的前幾個一般批次（新到舊，最多 9 批；不含本批與補掃） */
+  /** 基準用的期間（新到舊）。旬報：前面最多 9 個一般批次的寫入日，不含本批與補掃；月報：前 3 個交易月 */
   baseDates: string[]
+  /** 沒有值＝批次（旬報） */
+  unit?: 'month'
   /** 產生當時的重劃區清單（之後改規則不影響舊報告） */
   zones: { id: string; name: string; district: string }[]
   /** 行政區 → 市場 → 前 N 批合計 */
@@ -71,13 +73,8 @@ export interface ArchiveInfo {
   pdfUrl: string | null    // Storage 公開下載網址；PDF 還沒產生時為 null
 }
 
-export interface BatchReport {
-  batch: BatchInfo
-  prevDate: string | null
-  /** 期別選單（永遠即時查，不凍結） */
-  batches: BatchInfo[]
-  /** 有凍結存檔時為該版資訊；null＝即時計算 */
-  archive: ArchiveInfo | null
+/** 旬報與月報共用的內容 */
+export interface ReportCore {
   recv: { ex: number; pre: number; land: number; cancel: number }
   pre: SegSummary
   neu: SegSummary
@@ -94,25 +91,80 @@ export interface BatchReport {
   areas?: AreaContent
 }
 
-/** 凍結存檔的報告內容（不含期別選單與存檔資訊） */
-export type BatchContent = Omit<BatchReport, 'batches' | 'archive'>
+/** 旬報的凍結內容 */
+export interface BatchContent extends ReportCore {
+  batch: BatchInfo
+  prevDate: string | null
+}
+
+/* ── 月報（以交易月份為單位） ── */
+
+/** 資料到齊程度：用過去各月「同一時點」已收到的比例估計 */
+export interface Progress {
+  /** 估計已收到的比例（0–1，過去同期的中位數）；null＝沒有可參考的月份 */
+  share: number | null
+  lo: number | null; hi: number | null
+  /** 參考了幾個月 */
+  refs: number
+  /** 過去同一時點的平均單價，與最後結果的差（萬/坪，最小、最大） */
+  errLo: number | null; errHi: number | null
+  /** 上個月在同一時點的筆數與均價（同進度比較用）；null＝沒有紀錄 */
+  prevThen: { n: number; avgUp: number; avgTp: number } | null
+}
+/** 收到這個比例以上就視為到齊 */
+export const SETTLED = 0.95
+/** 還沒到齊＝初估 */
+export const isEarly = (p: Pick<Progress, 'share'>) => p.share != null && p.share < SETTLED
+
+/** share：這個月估計已收到的比例，1＝到齊、null＝無從估計 */
+export interface TrendPoint { month: string; seg: Seg; bt: 'all' | 'tower'; n: number; avgUp: number | null; medUp: number | null; avgTp: number | null; share: number | null }
+export interface ProjectRank {
+  district: string; name: string; bt: string; n: number; avgUp: number; avgTp: number
+  /** 本月以前的均價與戶數；null＝首次成交 */
+  histUp: number | null; histN: number; diffPct: number | null
+}
+export interface MonthContent extends ReportCore {
+  /** 交易月份 YYYY-MM */
+  month: string
+  /** 資料收到哪一批（寫入日） */
+  asOf: string
+  progress: Record<Seg, Progress>
+  /** 土地筆數的平常水準：過去 12 個月的中位數 */
+  landUsual: number | null
+  /** 近 13 個月（含本月） */
+  trend: TrendPoint[]
+  projects: ProjectRank[]
+}
+
+interface Served {
+  /** 有凍結存檔時為該版資訊；null＝即時計算 */
+  archive: ArchiveInfo | null
+}
+/** batches／months：期別選單（永遠即時查，不凍結） */
+export interface BatchReport extends BatchContent, Served { batches: BatchInfo[] }
+export interface MonthReport extends MonthContent, Served { months: string[] }
+export type AnyReport = BatchReport | MonthReport
 
 /** Storage 上的凍結檔（JSON）格式；schema 改版時要讓網站還能讀舊版 */
-export interface ArchivedBatch {
+interface Archived<K extends string, C> {
   schema: 1
-  kind: 'batch'
+  kind: K
+  /** 旬報：批次寫入日 YYYY-MM-DD；月報：交易月份 YYYY-MM */
   period: string
   version: number
   generatedAt: string
-  content: BatchContent
+  content: C
 }
+export type ArchivedBatch = Archived<'batch', BatchContent>
+export type ArchivedMonth = Archived<'month', MonthContent>
+export type ReportKind = 'batch' | 'month'
 
-/** Storage 空間名稱與檔案路徑：batch/2026-12-21/v1.json、v1.pdf */
+/** Storage 空間名稱與檔案路徑：batch/2026-12-21/v1.json、month/2026-10/v1.pdf */
 export const REPORT_BUCKET = 'reports'
-export const archivePath = (period: string, version: number, ext: 'json' | 'pdf') => `batch/${period}/v${version}.${ext}`
-/** 下載與 Drive 上的檔名：旬報_115-12-21.pdf、第 2 版起加「_第2版」 */
-export function pdfFileName(period: string, version: number): string {
-  return `旬報_${rocDate(period).replace(/\//g, '-')}${version > 1 ? `_第${version}版` : ''}.pdf`
+export const archivePath = (kind: ReportKind, period: string, version: number, ext: 'json' | 'pdf') => `${kind}/${period}/v${version}.${ext}`
+/** 下載與 Drive 上的檔名：旬報_115-12-21.pdf、月報_115-10.pdf，第 2 版起加「_第2版」 */
+export function pdfFileName(kind: ReportKind, period: string, version: number): string {
+  return `${kind === 'month' ? '月報' : '旬報'}_${rocDate(period).replace(/\//g, '-')}${version > 1 ? `_第${version}版` : ''}.pdf`
 }
 /** Storage 公開網址；download 有值時瀏覽器會用這個檔名下載 */
 export function storagePublicUrl(supabaseUrl: string, path: string, download?: string): string {
@@ -152,11 +204,26 @@ export const SKEW_FLAG = 0.08
 /** 既有建案異動門檻：本批均價偏離本案歷史 ±5% */
 export const CHG_FLAG_PCT = 5
 
-/** 民國日期：'2026-12-21' → '115/12/21' */
+/** 民國日期：'2026-12-21' → '115/12/21'；只有年月時 '2026-10' → '115/10' */
 export function rocDate(iso: string | null | undefined): string {
   if (!iso) return '—'
   const [y, m, d] = iso.split('-').map(Number)
-  return `${y - 1911}/${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}`
+  return `${y - 1911}/${String(m).padStart(2, '0')}${d ? `/${String(d).padStart(2, '0')}` : ''}`
+}
+/** '2026-10' → '115 年 10 月' */
+export function rocMonth(ym: string): string {
+  const [y, m] = ym.split('-').map(Number)
+  return `${y - 1911} 年 ${m} 月`
+}
+/** 月份加減：addMonths('2026-01', -1) → '2025-12' */
+export function addMonths(ym: string, k: number): string {
+  const [y, m] = ym.split('-').map(Number)
+  const t = y * 12 + (m - 1) + k
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`
+}
+export const monthDiff = (a: string, b: string) => {
+  const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number)
+  return (ay - by) * 12 + (am - bm)
 }
 
 /** ISO 時間 → 台灣時間民國格式：'2026-12-21T12:03:00Z' → '115/12/21 20:03' */
