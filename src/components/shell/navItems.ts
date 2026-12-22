@@ -5,6 +5,7 @@ export const NAV_ITEMS = [
   { href: '/projects',         label: '建案',     short: '建案', icon: '▦' },
   { href: '/land',             label: '土地',     short: '土地', icon: '▧' },
   { href: '/potential-buyers', label: '客群',     short: '客群', icon: '◐' },
+  { href: '/reports',          label: '報告',     short: '報告', icon: '▥' },
 ] as const
 
 /** 這幾頁吃全站交易篩選，頂部顯示篩選列 */

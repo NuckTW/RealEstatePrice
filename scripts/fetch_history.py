@@ -9,12 +9,13 @@
 
 官方季檔會回溯更新（之後才發生的解約、補申報都會補進舊季檔），所以要定期重抓：
   - 已存在的編號一律跳過（不分季別、不覆寫，保留回填過的欄位）
-  - 官方標了解約的預售件，從資料庫刪掉
+  - 官方標了解約的預售件，從 transactions 搬到 presale_cancellations（同一編號只會在其中一張表）
 """
 
 import argparse
 import io
 import os
+import re
 import sys
 import time
 import zipfile
@@ -37,6 +38,8 @@ supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 # a = 成屋買賣，b = 預售屋買賣
 BASE_URL = 'https://plvr.land.moi.gov.tw/DownloadSeason?season={season}&fileName={fname}'
 BATCH_SIZE = 500
+# 官網即時查詢補寫的解約件（開放資料沒有）用這個開頭的暫代編號，見 scripts/import_live_cancellations.py
+LIVE_PREFIX = 'LIVE'
 START_YEAR = 110
 DELAY_SEC  = 1.5
 
@@ -58,6 +61,39 @@ def get_seasons(start_year: int) -> list:
         for q in range(1, max_q + 1):
             seasons.append(f'{y}S{q}')
     return seasons
+
+
+CN_DIGIT = {'零': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+
+
+def norm_unit(s) -> str:
+    """棟及號正規化：去空白（含全形）、轉大寫"""
+    return re.sub(r'[\s\u3000]', '', str(s or '')).upper()
+
+
+def cn_floor_to_int(s: str):
+    """「十一層」→ 11；「全」「全部」→ '全'；解析不了回傳 None"""
+    s = (s or '').strip()
+    if not s:
+        return None
+    if s.startswith('全'):
+        return '全'
+    s = s.replace('層', '')
+    if s.isdigit():
+        return int(s)
+    total, num = 0, 0
+    for ch in s:
+        if ch in CN_DIGIT:
+            num = CN_DIGIT[ch]
+        elif ch == '十':
+            total += (num or 1) * 10
+            num = 0
+        elif ch == '百':
+            total += (num or 1) * 100
+            num = 0
+        else:
+            return None
+    return total + num or None
 
 
 def roc_date_to_iso(roc_str: str):
@@ -113,6 +149,13 @@ def download_csv(session: requests.Session, season: str, fname: str):
         return None
 
 
+def district_from_address(addr: str) -> str:
+    """開放資料偶爾「鄉鎮市區」空白、地址卻寫了（例：清景麟夢公園、艾美新時代的「臺南市東區平實路」），
+    從地址補回行政區；臺南市的行政區都是「XX區」。補不出來回傳空字串。"""
+    m = re.match(r'\s*(?:臺南市|台南市)?\s*([^\s\d]{1,3}?區)', addr or '')
+    return m.group(1) if m else ''
+
+
 def parse_row(row: pd.Series, season: str, is_presale: bool = False) -> dict:
     idx = {c.strip(): c for c in row.index}
 
@@ -127,7 +170,7 @@ def parse_row(row: pd.Series, season: str, is_presale: bool = False) -> dict:
         'serial_number':           get('編號') or get('移轉編號'),
         'source_season':           season,
         'is_presale':              is_presale,
-        'district':                get('鄉鎮市區'),
+        'district':                get('鄉鎮市區') or district_from_address(get('土地位置建物門牌')),
         'address':                 get('土地位置建物門牌'),
         'transaction_date':        roc_date_to_iso(get('交易年月日')),
         'transaction_target':      get('交易標的'),
@@ -180,7 +223,8 @@ def upsert_batch(records: list, season: str):
 LOOKUP_CHUNK = 200
 
 # 本次執行的累計統計（fetch_latest 寫摘要用）
-SYNC_STATS = {'cancel_deleted': 0}
+#   cancel_moved：從 transactions 搬到解約表；cancel_inserted：庫裡沒有、直接寫進解約表
+SYNC_STATS = {'cancel_moved': 0, 'cancel_inserted': 0}
 
 
 def _retry(fn, tries: int = 3):
@@ -201,38 +245,94 @@ def _chunks(items: list):
 
 
 def existing_serials(serials: list) -> set:
-    """回傳資料庫裡已經有的編號（不分季別）。"""
+    """回傳資料庫裡已經有的編號（不分季別）：transactions 與解約表都算，避免解約件被寫回成交表；
+    排除黑名單（excluded_serials，例如預售撤銷重報的舊申報）也算，資料庫觸發器另有一道防線。"""
     found = set()
     for chunk in _chunks(serials):
-        res = _retry(lambda: supabase.table('transactions')
-                     .select('serial_number').in_('serial_number', chunk).execute())
-        found.update(r['serial_number'] for r in res.data or [])
+        for table in ('transactions', 'presale_cancellations', 'excluded_serials'):
+            res = _retry(lambda: supabase.table(table)
+                         .select('serial_number').in_('serial_number', chunk).execute())
+            found.update(r['serial_number'] for r in res.data or [])
     return found
 
 
-def delete_cancelled(serials: list) -> int:
-    """官方已標解約的預售件：從資料庫刪掉（不分季別），回傳刪除筆數。"""
-    deleted = 0
-    for chunk in _chunks(serials):
-        res = _retry(lambda: supabase.table('transactions').delete()
-                     .eq('is_presale', True).in_('serial_number', chunk).execute())
-        deleted += len(res.data or [])
-    SYNC_STATS['cancel_deleted'] += deleted
-    return deleted
+def move_cancelled(df_cancel: pd.DataFrame, season: str = None) -> dict:
+    """官方已標解約的預售件：搬到 presale_cancellations（資料庫函式在同一交易內寫入解約表、刪掉成交表那筆）。
+    season=None 表示批次檔，季別由交易日期推算。回傳 {'moved', 'inserted', 'deleted'}。"""
+    out = {'moved': 0, 'inserted': 0, 'deleted': 0}
+    records = []
+    for _, row in df_cancel.iterrows():
+        rec = parse_row(row, season or '_tmp', is_presale=True)
+        if not rec['serial_number'] or not rec['transaction_date']:
+            continue
+        if season is None:
+            rec['source_season'] = get_season_from_iso(rec['transaction_date'])
+            if not rec['source_season']:
+                continue
+        note = str(row.get('解約情形', '')).strip()
+        rec['cancel_note'] = note
+        rec['cancel_date'] = roc_date_to_iso(note[:7])   # 「1140722全部解約」→ 2025-07-22
+        rec['cancel_source_season'] = rec['source_season']
+        records.append(rec)
+
+    for i in range(0, len(records), LOOKUP_CHUNK):
+        chunk = records[i:i + LOOKUP_CHUNK]
+        res = _retry(lambda: supabase.rpc('move_presale_cancellations', {'records': chunk}).execute())
+        for k in out:
+            out[k] += int((res.data or {}).get(k, 0))
+    SYNC_STATS['cancel_moved'] += out['moved']
+    SYNC_STATS['cancel_inserted'] += out['inserted']
+    out['live_replaced'] = drop_live_placeholders(records)
+    return out
+
+
+def drop_live_placeholders(records: list) -> int:
+    """正式解約紀錄寫入後，刪掉同一戶的官網補寫暫代件（編號 LIVE 開頭），避免一份合約算兩次。
+    同一戶＝行政區、簽約日、總價相同，棟號相同（任一邊空白不算衝突），樓層相同。"""
+    dates = sorted({r['transaction_date'] for r in records if r.get('transaction_date')})
+    if not dates:
+        return 0
+    live = []
+    for chunk in _chunks(dates):
+        res = _retry(lambda: supabase.table('presale_cancellations')
+                     .select('serial_number,district,transaction_date,total_price,unit_number,floor')
+                     .like('serial_number', f'{LIVE_PREFIX}%').in_('transaction_date', chunk).execute())
+        live.extend(res.data or [])
+    if not live:
+        return 0
+
+    def same_unit(a, b):
+        ua, ub = norm_unit(a.get('unit_number')), norm_unit(b.get('unit_number'))
+        return (not ua or not ub or ua == ub) and cn_floor_to_int(a.get('floor')) == cn_floor_to_int(b.get('floor'))
+
+    drop = {lv['serial_number'] for lv in live for r in records
+            if not str(r.get('serial_number', '')).startswith(LIVE_PREFIX)
+            and lv['district'] == r.get('district') and lv['transaction_date'] == r.get('transaction_date')
+            and lv['total_price'] == r.get('total_price') and same_unit(lv, r)}
+    if drop:
+        _retry(lambda: supabase.table('presale_cancellations').delete().in_('serial_number', sorted(drop)).execute())
+        print(f'（刪掉被正式紀錄取代的官網暫代件 {len(drop)} 筆）', end=' ', flush=True)
+    return len(drop)
 
 
 def split_df(df: pd.DataFrame, is_presale: bool):
-    """只留含建物的交易；預售另外拆出已解約的編號。回傳 (要寫入的 df, 解約編號清單)。
-    113S1 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。"""
+    """只留含建物的交易；預售另外拆出已解約的列。回傳 (要寫入的 df, 解約列 df)。
+    112S3 以前的預售季檔沒有「解約情形」欄，這種檔案拆不出解約件。
+
+    「部分解約」（例如一約多車位只退其中一個）合約本身仍有效，留在成交表、不搬；
+    只有「全部解約」才搬到解約表。兩邊都只收含建物的交易，口徑一致。"""
     df = df.rename(columns=lambda c: str(c).strip())
-    sn_col = '編號' if '編號' in df.columns else '移轉編號'
-    cancelled = []
-    if is_presale and '解約情形' in df.columns:
-        flag = df['解約情形'].fillna('').str.strip() != ''
-        cancelled = df.loc[flag, sn_col].dropna().str.strip().tolist()
-        df = df[~flag]
     if '交易標的' in df.columns:
         df = df[df['交易標的'].str.contains('建物', na=False)]
+    cancelled = df.iloc[0:0]
+    if is_presale and '解約情形' in df.columns:
+        note = df['解約情形'].fillna('').astype(str).str.strip()
+        partial = note.str.contains('部分解約')
+        if partial.any():
+            print(f'（部分解約 {int(partial.sum())} 筆留在成交表）', end=' ', flush=True)
+        flag = (note != '') & ~partial
+        cancelled = df[flag]
+        df = df[~flag]
     return df, cancelled
 
 
@@ -267,10 +367,10 @@ def log_scrape(season, status, inserted, skipped, error=None):
 
 
 def process_df(df, season: str, is_presale: bool):
-    """處理季檔 DataFrame（source_season = 發布季）：刪解約件、只新增資料庫沒有的編號。"""
+    """處理季檔 DataFrame（source_season = 發布季）：解約件搬到解約表、只新增資料庫沒有的編號。"""
     df, cancelled = split_df(df, is_presale)
-    if cancelled:
-        delete_cancelled(cancelled)
+    if not cancelled.empty:
+        move_cancelled(cancelled, season)
 
     records = []
     for _, row in df.iterrows():
@@ -284,7 +384,7 @@ def process_df(df, season: str, is_presale: bool):
 def process_season(session: requests.Session, season: str):
     print(f'▶ {season}', end='  ', flush=True)
     total_ins = total_skip = 0
-    deleted_before = SYNC_STATS['cancel_deleted']
+    moved_before = SYNC_STATS['cancel_moved'] + SYNC_STATS['cancel_inserted']
 
     # 成屋買賣（a 檔）
     df_a = download_csv(session, season, 'd_lvr_land_a.csv')
@@ -303,9 +403,9 @@ def process_season(session: requests.Session, season: str):
         print('無資料')
         return 0, 0
 
-    deleted = SYNC_STATS['cancel_deleted'] - deleted_before
+    moved = SYNC_STATS['cancel_moved'] + SYNC_STATS['cancel_inserted'] - moved_before
     log_scrape(season, 'success', total_ins, total_skip)
-    print(f'新增 {total_ins} 筆，已存在 {total_skip} 筆，刪除解約 {deleted} 筆')
+    print(f'新增 {total_ins} 筆，已存在 {total_skip} 筆，解約件進解約表 {moved} 筆')
     return total_ins, total_skip
 
 
@@ -321,8 +421,8 @@ def get_season_from_iso(iso_date: str):
 def process_df_auto_season(df: pd.DataFrame, is_presale: bool):
     """同 process_df，但 source_season 由每筆 transaction_date 自動推算（用於批次下載）。"""
     df, cancelled = split_df(df, is_presale)
-    if cancelled:
-        delete_cancelled(cancelled)
+    if not cancelled.empty:
+        move_cancelled(cancelled, None)
 
     records = []
     for _, row in df.iterrows():
@@ -361,7 +461,8 @@ def main():
         if i < len(seasons) - 1:
             time.sleep(DELAY_SEC)
 
-    print(f'\n✅ 完成：新增 {total_ins} 筆，刪除解約 {SYNC_STATS["cancel_deleted"]} 筆')
+    print(f'\n✅ 完成：新增 {total_ins} 筆，解約件從成交表搬走 {SYNC_STATS["cancel_moved"]} 筆、'
+          f'直接寫進解約表 {SYNC_STATS["cancel_inserted"]} 筆')
 
 
 if __name__ == '__main__':

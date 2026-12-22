@@ -10,7 +10,7 @@ import { priceToColor } from '@/lib/colorScale'
 import { filterOnlyQuery } from '@/lib/globalFilters'
 import { MAX_SELECT } from '@/lib/areaSelection'
 import { POINT_RADII, rocDate, rocMonth, summarize, summarizeCancels, type MapMarker, type Selection } from './types'
-import { gapNote, type CancelMeta, type CancelMode } from '@/lib/cancellation'
+import { CANCEL_FROM_LABEL, gapNote, type CancelMeta, type CancelMode } from '@/lib/cancellation'
 
 const KpiTrend = dynamic(() => import('@/components/KpiTrend'), { ssr: false })
 const AreaAnalysisPanel = dynamic(() => import('@/components/AreaAnalysisPanel'), { ssr: false })
@@ -309,7 +309,7 @@ export default function IntelPanel(p: Props) {
 
         <p style={{ margin: 0, fontSize: 'var(--text-3xs)', color: 'var(--text-faint)', lineHeight: 1.5 }}>
           資料來源：內政部不動產交易實價查詢服務網。單價為各案平均，KPI 中位數依成交筆數加權。僅供參考，不構成投資建議。
-          {p.cancelMode !== 'off' && <><br />解約為官方「解約情形」欄（113 年第 1 季起才揭露），依簽約日篩選，不計入成交統計。{gapNote(p.cancelMeta?.gaps) ? `⚠ ${gapNote(p.cancelMeta?.gaps)}` : ''}</>}
+          {p.cancelMode !== 'off' && <><br />解約為實價登錄官網的「預售屋解約註記」（{CANCEL_FROM_LABEL} 起簽約），依簽約日篩選，不計入成交統計。{gapNote(p.cancelMeta?.gaps) ? `⚠ ${gapNote(p.cancelMeta?.gaps)}` : ''}</>}
         </p>
       </div>
 

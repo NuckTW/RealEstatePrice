@@ -3,10 +3,14 @@
  * 查詢本身在 src/lib/queries/cancellations.ts
  */
 
-/** 官方開始揭露「解約情形」的簽約日（113S1 季檔最早的交易日）；解約率只算這天以後的成交 */
-export const CANCEL_DATA_FROM = '2023-11-11'
+/**
+ * 解約資料的起點（簽約日）：實價登錄 2.0 上路日 110/7/1，預售屋簽約與解約從這天起都要申報；解約率只算這天以後的成交。
+ * 解約以實價登錄官網即時查詢的「預售屋解約註記」為準：開放資料的舊季檔不會補上後來才發生的解約，
+ * 所以另外從官網匯入（scripts/import_live_cancellations.py）。
+ */
+export const CANCEL_DATA_FROM = '2021-07-01'
 
-/** 解約日前後的空窗超過這麼多天，視為官方可能漏標（正常情況每月都有解約） */
+/** 解約日前後的空窗超過這麼多天，視為可能漏標或還沒從官網匯入（正常情況每月都有解約） */
 export const CANCEL_GAP_DAYS = 120
 
 /** 簽約後這麼多天內就解約，多半是換約、換名或調整車位，不一定是真的退戶 */
@@ -107,12 +111,23 @@ export function signedPct(v: number | null | undefined): string {
 export function gapNote(gaps: CancelGap[] | undefined): string | null {
   if (!gaps?.length) return null
   const spans = gaps.map(g => `${rocYm(g.from)}～${rocYm(g.to)}`).join('、')
-  return `官方資料在 ${spans} 之間沒有任何解約紀錄，疑似漏標，這段期間的解約可能沒有揭露。`
+  return `${spans} 之間沒有任何解約紀錄，可能是官方漏標或還沒從官網匯入，這段期間的解約數偏低。`
 }
+
+/** 解約資料起點，顯示用（110/07/01） */
+export const CANCEL_FROM_LABEL = rocYmd(CANCEL_DATA_FROM)
+
+/** 解約資料來源說明（各頁共用） */
+export const CANCEL_SOURCE_NOTE =
+  `解約以實價登錄官網的「預售屋解約註記」為準（開放資料會漏標後來才發生的解約，另從官網匯入），${CANCEL_FROM_LABEL} 實價登錄 2.0 上路後簽約的合約才看得到。`
+
+/** 解約時間說明：解約多在交屋前後，近期簽約的解約數還會增加 */
+export const CANCEL_TIMING_NOTE =
+  '解約多發生在簽約後 1～3 年（交屋前後，中位數約兩年），越近簽約的合約，解約數之後還會再增加。'
 
 /** 解約率口徑說明（建案頁、明細面板共用） */
 export const CANCEL_RATE_NOTE =
-  `解約率＝解約戶數 ÷ ${rocYm(CANCEL_DATA_FROM)} 以後簽約的成交戶數（含解約戶；同一戶解約後再賣只算一次）。官方 113 年第 1 季起才揭露解約情形，更早的簽約看不出是否解約。`
+  `解約率＝解約戶數 ÷ ${rocYm(CANCEL_DATA_FROM)} 以後簽約的成交戶數（含解約戶；同一戶解約後再賣只算一次）。${CANCEL_SOURCE_NOTE}${CANCEL_TIMING_NOTE}`
 
 // ── 解約名單總表、市場頁解約段落（/api/cancellations） ─────────────────
 
@@ -173,13 +188,17 @@ export function addDays(iso: string, days: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-/** 簽約到解約的典型天數（實測中位數約 179 天），判斷簽約季的解約率是否偏低用 */
-export const TYPICAL_HOLD_DAYS = 180
+/**
+ * 簽約到解約的典型天數，判斷簽約季的解約率是否偏低用。
+ * 2026-12 從官網匯入後實測中位數約 720 天（110/7～112/10 簽約的合約中位數約 1,057 天，多在交屋前後解約）；
+ * 只看開放資料時是 179 天，那是因為後來才發生的解約都漏掉了。
+ */
+export const TYPICAL_HOLD_DAYS = 720
 
 /**
  * 依簽約季算的解約率是否明顯偏低：
- *  - 簽約後約半年（典型解約時間）落在官方空窗裡或之後 → 這段期間的解約沒揭露
- *  - 簽約後還不到半年就到資料最後一天 → 還沒走到解約高峰
+ *  - 簽約後約兩年（典型解約時間）落在空窗裡 → 這段期間的解約沒揭露
+ *  - 簽約後還不到兩年就到資料最後一天 → 還沒走到解約高峰
  */
 export function signQuarterUnderstated(qStart: string, gaps: CancelGap[], dataTo: string | null): boolean {
   const probe = addDays(qStart, TYPICAL_HOLD_DAYS)

@@ -54,12 +54,12 @@ const DB_SCHEMA = `
   presale_cancellations 的 transaction_date 是「原本的簽約日」，不是解約日；問「某段期間的解約」預設用 cancel_date 篩選。
 - presale_cancel_rate_by_project（view）：每個建案的解約率，口徑已固定，問解約率請直接查它，不要自己用兩張表計算：
   - district, project_name
-  - sold_units (int): 2023-11-11 以後簽約的戶數（含解約戶，同一戶只算一次）
+  - sold_units (int): 2021-07-01 以後簽約的戶數（含解約戶，同一戶只算一次）
   - cancel_units (int): 解約戶數
   - cancel_rate_pct (numeric): 解約率（%）
-  - sold_before_2023_11 (boolean): 2023-11 以前就開賣，解約率只涵蓋之後的銷售
+  - sold_before_2021_07 (boolean): 2021-07 以前就開賣，解約率只涵蓋之後的銷售
   行政區或全市的解約率：SUM(cancel_units) / SUM(sold_units)。排行解約率時加 sold_units >= 10，避免小案洗版。
-- 官方 113 年第 1 季起才揭露解約，只看得到 2023-11-11 以後簽約的合約；2025-09-19～2026-04-26 官方沒有揭露任何解約，這段期間的解約數會是 0，不代表沒有解約。
+- 解約以實價登錄官網的「預售屋解約註記」為準（每月匯入），實價登錄 2.0 上路（2021-07-01）後簽約的合約才有解約申報。解約多發生在簽約後 1～3 年（交屋前後，中位數約兩年），近兩年簽約的建案解約數之後還會增加，回答解約率時要提醒這點。
 
 只能查 transactions、presale_cancellations、presale_cancel_rate_by_project（其他表與 view 都沒有權限），一般成交統計請直接對 transactions 做 GROUP BY。
 
