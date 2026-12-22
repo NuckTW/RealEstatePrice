@@ -108,20 +108,21 @@ async function main() {
   const creds: DriveCreds = { clientId, clientSecret, refreshToken: tok.refresh_token }
   const sb = supabaseAdmin()
   const rows = await runner(sb)(`
-    SELECT period, version, pdf_path FROM data_reports
-    WHERE kind = 'batch' AND pdf_path IS NOT NULL AND drive_file_id IS NULL
-    ORDER BY period, version
+    SELECT kind, period, version, pdf_path FROM data_reports
+    WHERE kind IN ('batch', 'month') AND pdf_path IS NOT NULL AND drive_file_id IS NULL
+    ORDER BY kind, period, version
   `)
   if (!rows.length) console.log('目前沒有待上傳的 PDF；之後每批由 GitHub Actions 自動上傳。')
   for (const r of rows) {
+    const kind = r.kind === 'month' ? 'month' as const : 'batch' as const
     const period = String(r.period), version = Number(r.version)
     const pdfRes = await fetch(storagePublicUrl(need('NEXT_PUBLIC_SUPABASE_URL'), String(r.pdf_path)))
     if (!pdfRes.ok) throw new Error(`讀不到 ${r.pdf_path}：${pdfRes.status}`)
     const year = `${Number(period.slice(0, 4)) - 1911}年`
-    const name = pdfFileName(period, version)
-    const id = await uploadPdf(creds, [DRIVE_ROOT, '旬報', year], name, new Uint8Array(await pdfRes.arrayBuffer()))
+    const name = pdfFileName(kind, period, version)
+    const id = await uploadPdf(creds, [DRIVE_ROOT, kind === 'month' ? '月報' : '旬報', year], name, new Uint8Array(await pdfRes.arrayBuffer()))
     const { error } = await sb.from('data_reports').update({ drive_file_id: id })
-      .eq('kind', 'batch').eq('period', period).eq('version', version)
+      .eq('kind', kind).eq('period', period).eq('version', version)
     if (error) throw new Error(`data_reports 更新失敗：${error.message}`)
     console.log(`✓ 已上傳：我的雲端硬碟/${DRIVE_ROOT}/旬報/${year}/${name}`)
   }

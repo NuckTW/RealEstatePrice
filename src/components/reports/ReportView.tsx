@@ -11,32 +11,49 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import Donut, { type Slice } from './Donut'
 import DetailTable from './DetailTable'
 import BuildButton from './BuildButton'
-import { AreaBar, DistrictTable, LandTable, ZoneTable } from './AreaTables'
-import { areaFromQuery, areaKey, areaToQuery, baseLabel, buildAreaView, FEW_N, type Area, type AreaView } from '@/lib/reportAreas'
+import { AreaBar, DistrictTable, LandTable, ZoneTable, landGap } from './AreaTables'
+import { BandCard, ProjectTable, TrendCard } from './MonthSections'
+import { areaFromQuery, areaKey, areaToQuery, baseLabel, buildAreaView, curLabel, FEW_N, type Area, type AreaView } from '@/lib/reportAreas'
 import {
   CHG_FLAG_PCT, ROOM_META, ROOM_ORDER, SEG_META, SKEW_FLAG, SMALL_N, TYPE_META,
-  fmt1, fmtFloor, fmtInt, rocDate, rocDateTime, shortAddress, skew,
-  type AnchorRow, type BatchReport, type RoomStat, type Seg, type SegSummary,
+  addMonths, fmt1, fmtFloor, fmtInt, isEarly, rocDate, rocDateTime, rocMonth, shortAddress, skew,
+  type AnchorRow, type AnyReport, type ReportKind, type RoomStat, type Seg, type SegSummary,
 } from '@/lib/reports'
 
 /* ───────── 資料載入 ───────── */
 
-/** date：undefined＝還沒讀網址（先不抓）、null＝最新一批；version：指定凍結版本（列印用） */
-function useReport(date: string | null | undefined, version: number | null, nonce: number) {
-  const [res, setRes] = useState<{ key: string; data: BatchReport | null; error: string | null } | null>(null)
-  const key = `${date ?? 'latest'}|${version ?? ''}|${nonce}`
+/** 看哪一份：旬報（批次寫入日）或月報（交易月份）；id 為 null＝最新一期 */
+interface Period { kind: ReportKind; id: string | null }
+
+function periodFromQuery(q: URLSearchParams): Period {
+  const m = q.get('month'), d = q.get('date')
+  if (m) return { kind: 'month', id: /^\d{4}-\d{2}$/.test(m) ? m : null }
+  return { kind: 'batch', id: d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null }
+}
+function periodToQuery(q: URLSearchParams, p: Period) {
+  q.delete('date'); q.delete('month'); q.delete('v')
+  if (p.kind === 'month') q.set('month', p.id ?? 'latest')
+  else if (p.id) q.set('date', p.id)
+}
+
+/** period：undefined＝還沒讀網址（先不抓）；version：指定凍結版本（列印用） */
+function useReport(period: Period | undefined, version: number | null, nonce: number) {
+  const [res, setRes] = useState<{ key: string; data: AnyReport | null; error: string | null } | null>(null)
+  const kind = period?.kind, id = period?.id ?? null
+  const key = `${kind}|${id ?? 'latest'}|${version ?? ''}|${nonce}`
   useEffect(() => {
-    if (date === undefined) return
+    if (!kind) return
     let alive = true
     const q = new URLSearchParams()
-    if (date) q.set('date', date)
+    if (kind === 'month') q.set('month', id ?? 'latest')
+    else if (id) q.set('date', id)
     if (version) q.set('v', String(version))
     fetch(`/api/reports${q.size ? `?${q}` : ''}`)
       .then(r => r.json())
-      .then(j => { if (alive) setRes({ key, data: j.error ? null : (j as BatchReport), error: j.error ?? null }) })
+      .then(j => { if (alive) setRes({ key, data: j.error ? null : (j as AnyReport), error: j.error ?? null }) })
       .catch(() => { if (alive) setRes({ key, data: null, error: '資料載入失敗，請稍後再試' }) })
     return () => { alive = false }
-  }, [date, version, nonce, key])
+  }, [kind, id, version, nonce, key])
   const loading = res?.key !== key
   return { data: loading ? null : res?.data ?? null, error: loading ? null : res?.error ?? null, loading }
 }
@@ -46,6 +63,8 @@ function useReport(date: string | null | undefined, version: number | null, nonc
 const SECTIONS = [
   { id: 'price', label: '價格' },
   { id: 'mix', label: '產品結構' },
+  { id: 'trend', label: '走勢' },
+  { id: 'bands', label: '總價帶' },
   { id: 'area', label: '分區' },
   { id: 'radar', label: '建案雷達' },
   { id: 'anchor', label: '新成屋錨點' },
@@ -82,12 +101,15 @@ function Bar({ value, max, color, children }: { value: number; max: number; colo
   )
 }
 
-function Delta({ cur, prev, digits = 1 }: { cur: number | null; prev: number | null | undefined; digits?: number }) {
-  if (cur == null || prev == null) return <>較上批 —</>
+/** vs：跟誰比（「較上批」「較上月」「較上月同進度」） */
+function Delta({ cur, prev, digits = 1, vs }: { cur: number | null; prev: number | null | undefined; digits?: number; vs: string }) {
+  if (cur == null || prev == null) return <>{vs} —</>
   const d = Math.round((cur - prev) * 10 ** digits) / 10 ** digits
   const s = d === 0 ? '持平' : `${d > 0 ? '▲' : '▼'} ${digits ? Math.abs(d).toFixed(digits) : Math.abs(d).toLocaleString()}`
-  return <>{s} 較上批</>
+  return <>{s} {vs}</>
 }
+
+const signed = (v: number) => (v > 0 ? `+${v.toFixed(1)}` : v < 0 ? `−${Math.abs(v).toFixed(1)}` : '0')
 
 function Swatch({ color }: { color: string }) {
   return <i aria-hidden style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: color, marginRight: 5, flex: 'none' }} />
@@ -96,18 +118,19 @@ function Swatch({ color }: { color: string }) {
 /* ───────── 第一排：價格 ───────── */
 
 /** 單區頁的對照文字：行政區比前 N 批與全市，重劃區（主數字是前 N 批）比本期與全市 */
-function areaLines(r: BatchReport, v: AreaView, seg: Seg, k: 'up' | 'tp'): string[] {
+function areaLines(r: AnyReport, v: AreaView, seg: Seg, k: 'up' | 'tp'): string[] {
   const f = k === 'up' ? fmt1 : fmtInt
   const city = seg === 'pre' ? r.pre : r.neu
-  const cityLine = `全市本期 ${f(k === 'up' ? city.avgUp : city.avgTp)}`
+  const now = curLabel(r)
+  const cityLine = `全市${now} ${f(k === 'up' ? city.avgUp : city.avgTp)}`
   if (v.useBase) {
     const cur = v.rows.filter(x => x.seg === seg)
     const vals = cur.map(x => x[k])
     const lo = Math.min(...vals), hi = Math.max(...vals)
     return [
-      !cur.length ? '本期 0 筆'
-        : cur.length < FEW_N ? `本期 ${cur.length} 筆：${f(lo) === f(hi) ? f(lo) : `${f(lo)}–${f(hi)}`}`
-        : `本期 ${cur.length} 筆，平均 ${f(vals.reduce((a, b) => a + b, 0) / cur.length)}`,
+      !cur.length ? `${now} 0 筆`
+        : cur.length < FEW_N ? `${now} ${cur.length} 筆：${f(lo) === f(hi) ? f(lo) : `${f(lo)}–${f(hi)}`}`
+        : `${now} ${cur.length} 筆，平均 ${f(vals.reduce((a, b) => a + b, 0) / cur.length)}`,
       cityLine,
     ]
   }
@@ -120,8 +143,21 @@ function areaLines(r: BatchReport, v: AreaView, seg: Seg, k: 'up' | 'tp'): strin
   ]
 }
 
-function PriceCard({ seg, s, r, view }: { seg: Seg; s: SegSummary; r: BatchReport; view: AreaView | null }) {
+/** 全市價格卡的比較對象：月報新成屋還沒收齊時，改跟「上個月在同一時點」比，不然會變成假跌 */
+function compareTo(r: AnyReport, seg: Seg, s: SegSummary) {
+  if (!('month' in r)) return { vs: '較上批', prev: s.prev, early: null, yoy: null, prevLabel: '' }
+  const p = r.progress[seg]
+  const early = isEarly(p) ? p : null
+  return {
+    vs: early ? '較上月同進度' : '較上月', prev: early ? p.prevThen : s.prev, early,
+    yoy: r.trend.find(t => t.month === addMonths(r.month, -12) && t.seg === seg && t.bt === 'all') ?? null,
+    prevLabel: early ? '上月同進度' : '上月',
+  }
+}
+
+function PriceCard({ seg, s, r, view }: { seg: Seg; s: SegSummary; r: AnyReport; view: AreaView | null }) {
   const meta = SEG_META[seg]
+  const { vs, prev, early, yoy, prevLabel } = compareTo(r, seg, s)
   const few = view?.few[seg]
   // 樣本太少時平均與中位數的差沒有意義，不標「高價案拉動」
   const sk = view && s.n < SMALL_N ? null : skew(s.avgUp, s.medUp)
@@ -133,12 +169,13 @@ function PriceCard({ seg, s, r, view }: { seg: Seg; s: SegSummary; r: BatchRepor
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
         <span style={{ fontSize: 'var(--text-base)', fontWeight: 600, color: meta.tint }}>
           {seg === 'pre' ? '預售' : '新成屋（屋齡 0–5 年）'}
+          {early && <span className="rp-early">初估・約收到 {Math.round(early.share! * 100)}%</span>}
         </span>
-        <span className="rp-n" style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{view?.useBase && `${view.period} `}n={s.n}{s.n > 0 && `・平均 ${fmt1(s.avgPing)} 坪`}{view && s.n > 0 && s.n < SMALL_N && '・樣本少'}</span>
+        <span className="rp-n" style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{view?.useBase && `${view.period} `}n={s.n}{!view && prevLabel && prev && `（${prevLabel} ${prev.n}）`}{s.n > 0 && `・平均 ${fmt1(s.avgPing)} 坪`}{view && s.n > 0 && s.n < SMALL_N && '・樣本少'}</span>
       </div>
       {s.n === 0 ? (
         <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>
-          {view ? `${view.name}${view.period}沒有${meta.label}成交。${areaLines(r, view, seg, 'up').join('；')}（萬/坪）` : '本批沒有符合條件的成交'}
+          {view ? `${view.name}${view.period}沒有${meta.label}成交。${areaLines(r, view, seg, 'up').join('；')}（萬/坪）` : `${'month' in r ? curLabel(r) : '本批'}沒有符合條件的成交`}
         </p>
       ) : (
         <>
@@ -148,9 +185,10 @@ function PriceCard({ seg, s, r, view }: { seg: Seg; s: SegSummary; r: BatchRepor
               <span className="rp-kpi-v rp-n">{few?.up ?? fmt1(s.avgUp)}<small> 萬/坪</small></span>
               {view
                 ? areaLines(r, view, seg, 'up').map(t => <span key={t} className="rp-kpi-s rp-n">{t}</span>)
-                : <span className="rp-kpi-s rp-n"><Delta cur={s.avgUp} prev={s.prev?.avgUp} />・中位 {fmt1(s.medUp)}</span>}
+                : <span className="rp-kpi-s rp-n"><Delta cur={s.avgUp} prev={prev?.avgUp} vs={vs} />・中位 {fmt1(s.medUp)}</span>}
+              {!view && yoy && <span className="rp-kpi-s rp-n">去年同月 {fmt1(yoy.avgUp)}</span>}
               {sk != null && sk > SKEW_FLAG && (
-                <span className="rp-flag" title="平均數明顯高於中位數，代表本批有少數高單價成交把平均拉高，看行情請同時參考中位數">
+                <span className="rp-flag" title="平均數明顯高於中位數，代表這期有少數高單價成交把平均拉高，看行情請同時參考中位數">
                   高價案拉動 +{Math.round(sk * 100)}%
                 </span>
               )}
@@ -160,7 +198,8 @@ function PriceCard({ seg, s, r, view }: { seg: Seg; s: SegSummary; r: BatchRepor
               <span className="rp-kpi-v rp-n">{few?.tp ?? fmtInt(s.avgTp)}<small> 萬</small></span>
               {view
                 ? areaLines(r, view, seg, 'tp').map(t => <span key={t} className="rp-kpi-s rp-n">{t}</span>)
-                : <span className="rp-kpi-s rp-n"><Delta cur={s.avgTp} prev={s.prev?.avgTp} digits={0} />・中位 {fmtInt(s.medTp)}</span>}
+                : <span className="rp-kpi-s rp-n"><Delta cur={s.avgTp} prev={prev?.avgTp} digits={0} vs={vs} />・中位 {fmtInt(s.medTp)}</span>}
+              {!view && yoy && <span className="rp-kpi-s rp-n">去年同月 {fmtInt(yoy.avgTp)}</span>}
             </div>
           </div>
           <table className="rp-table">
@@ -297,7 +336,7 @@ function RoomPie({ seg, bt, stats }: { seg: Seg; bt: '住宅大樓' | '華廈'; 
   )
 }
 
-function MixCard({ seg, r, view }: { seg: Seg; r: BatchReport; view: AreaView | null }) {
+function MixCard({ seg, r, view }: { seg: Seg; r: AnyReport; view: AreaView | null }) {
   const src = view ?? r
   const s = seg === 'pre' ? src.pre : src.neu
   return (
@@ -316,39 +355,40 @@ function MixCard({ seg, r, view }: { seg: Seg; r: BatchReport; view: AreaView | 
 /* ───────── 主元件 ───────── */
 
 export default function ReportView() {
-  const [date, setDate] = useState<string | null | undefined>(undefined)
+  const [period, setPeriod] = useState<Period | undefined>(undefined)
   const [opts, setOpts] = useState<{ print: boolean; version: number | null }>({ print: false, version: null })
 
   const [area, setArea] = useState<Area>(null)
 
-  // 網址 ?date= 決定期別、?v= 版本、?print=1 列印版、?district= / ?zone= 單區（不用 useSearchParams，免包 Suspense）
+  // 網址 ?date= 旬報期別、?month= 月報月份、?v= 版本、?print=1 列印版、?district= / ?zone= 單區（不用 useSearchParams，免包 Suspense）
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search)
-    const d = q.get('date')
-    const v = q.get('v')
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 掛載後才讀得到網址，只跑一次
-    setOpts({ print: q.get('print') === '1', version: v && /^\d{1,4}$/.test(v) ? Number(v) : null })
-    setDate(d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null)
-    setArea(areaFromQuery(q))
-    // 切換分區會留瀏覽紀錄：按上一頁回到前一個分區
-    const back = () => setArea(areaFromQuery(new URLSearchParams(window.location.search)))
-    window.addEventListener('popstate', back)
-    return () => window.removeEventListener('popstate', back)
+    const read = () => {
+      const q = new URLSearchParams(window.location.search)
+      const v = q.get('v')
+      setOpts({ print: q.get('print') === '1', version: v && /^\d{1,4}$/.test(v) ? Number(v) : null })
+      setPeriod(periodFromQuery(q))
+      setArea(areaFromQuery(q))
+    }
+    read()
+    // 切換分區、旬報／月報會留瀏覽紀錄：按上一頁回到前一個畫面
+    window.addEventListener('popstate', read)
+    return () => window.removeEventListener('popstate', read)
   }, [])
 
   // nonce：「建立報表」完成後 +1，重新讀取（改讀剛產生的凍結版）
   const [nonce, setNonce] = useState(0)
-  const { data: r, error, loading } = useReport(date, opts.version, nonce)
+  const { data: r, error, loading } = useReport(period, opts.version, nonce)
   const print = opts.print
 
-  const pickBatch = (d: string) => {
+  /** 換期別不留瀏覽紀錄；換旬報／月報才留 */
+  const pickPeriod = (p: Period, push = false) => {
     setOpts(o => ({ ...o, version: null }))
-    setDate(d)
+    setPeriod(p)
     const u = new URL(window.location.href)
-    u.searchParams.set('date', d)
-    u.searchParams.delete('v')
-    window.history.replaceState(null, '', u)
+    periodToQuery(u.searchParams, p)
+    window.history[push ? 'pushState' : 'replaceState'](null, '', u)
   }
+  const kind = period?.kind ?? 'batch'
 
   const pickArea = (a: Area) => {
     if (areaKey(a) === areaKey(area)) return
@@ -364,6 +404,9 @@ export default function ReportView() {
   const view = useMemo(() => (r && !print ? buildAreaView(r, area) : null), [r, area, print])
   const shown = view ?? r
   const cityOnly = view ? '全市' : ''
+  // 旬報原本的用語（本批）不動，月報直接寫月份（10 月）
+  const cur = r && 'month' in r ? curLabel(r) : '本批'
+  const month = r && 'month' in r ? r : null
   return (
     <div className="rp" data-ready={r ? 'true' : undefined} data-print={print || undefined} data-archive-version={ar?.version}>
       <style>{CSS}</style>
@@ -371,10 +414,12 @@ export default function ReportView() {
       <header className="rp-head">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
           <h1 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 700, color: 'var(--text-strong)' }}>
-            實價登錄旬報{r && <span className="rp-n">｜{rocDate(r.batch.date)} 批次</span>}
+            實價登錄{kind === 'month' ? '月報' : '旬報'}{r && <span className="rp-n">｜{'month' in r ? rocMonth(r.month) : `${rocDate(r.batch.date)} 批次`}</span>}
           </h1>
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-            每次匯入（每月 1、11、21 日）一份分析。
+            {kind === 'month'
+              ? <>依交易月份統計，每月 21 日那批資料進來後出一份{month && <>，資料收到 <span className="rp-n">{rocDate(month.asOf)}</span></>}。</>
+              : '每次匯入（每月 1、11、21 日）一份分析。'}
             {r && (ar
               ? <>凍結存檔第 <span className="rp-n">{ar.version}</span> 版・產生於 <span className="rp-n">{rocDateTime(ar.generatedAt)}</span>{ar.versions.length > 1 && `（共 ${ar.versions.length} 版，顯示最新）`}</>
               : '即時計算（這期還沒凍結存檔）')}
@@ -382,12 +427,19 @@ export default function ReportView() {
         </div>
         <div className="rp-controls">
           <div className="rp-tabs" role="tablist" aria-label="報告類型">
-            <button type="button" role="tab" aria-selected data-on>旬報</button>
-            <button type="button" role="tab" aria-selected={false} aria-disabled disabled>月報<small> 規劃中</small></button>
+            {(['batch', 'month'] as const).map(k => (
+              <button key={k} type="button" role="tab" aria-selected={kind === k} data-on={kind === k || undefined}
+                onClick={() => kind !== k && pickPeriod({ kind: k, id: null }, true)}>{k === 'month' ? '月報' : '旬報'}</button>
+            ))}
             <button type="button" role="tab" aria-selected={false} aria-disabled disabled>累計戰情<small> 規劃中</small></button>
           </div>
-          {r && (
-            <select aria-label="期別" className="rp-select" value={r.batch.date} onChange={e => pickBatch(e.target.value)}>
+          {month && (
+            <select aria-label="月份" className="rp-select" value={month.month} onChange={e => pickPeriod({ kind: 'month', id: e.target.value })}>
+              {month.months.map((m, i) => <option key={m} value={m}>{rocMonth(m)}{i === 0 ? '（最新）' : ''}</option>)}
+            </select>
+          )}
+          {r && 'batch' in r && (
+            <select aria-label="期別" className="rp-select" value={r.batch.date} onChange={e => pickPeriod({ kind: 'batch', id: e.target.value })}>
               {r.batches.map((b, i) => (
                 <option key={b.date} value={b.date}>
                   {rocDate(b.date)}{i === 0 ? '（最新）' : ''}{b.rescan ? '（補掃舊資料）' : ''}
@@ -398,7 +450,7 @@ export default function ReportView() {
           {ar?.pdfUrl
             ? <a className="rp-btn" href={ar.pdfUrl}>{view ? '下載全市版 PDF' : '下載 PDF'}</a>
             : <button type="button" className="rp-btn" disabled>下載 PDF<small>（{ar ? 'PDF 產生中' : '尚未存檔'}）</small></button>}
-          {r && <BuildButton date={r.batch.date} archived={!!ar} onDone={() => setNonce(n => n + 1)} />}
+          {r && <BuildButton kind={kind} period={'month' in r ? r.month : r.batch.date} archived={!!ar} onDone={() => setNonce(n => n + 1)} />}
         </div>
       </header>
 
@@ -412,17 +464,22 @@ export default function ReportView() {
             : ar && <p className="rp-empty">這一版存檔時還沒有分區比較，按「重新產生」就會加上。</p>)}
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 'var(--text-xs)' }}>
-            <span className="rp-pill">{cityOnly}本批收到　成屋 <b className="rp-n">{r.recv.ex}</b>・預售 <b className="rp-n">{r.recv.pre}</b></span>
+            <span className="rp-pill">{cityOnly}{month ? `${cur}成交` : '本批收到'}　成屋 <b className="rp-n">{r.recv.ex}</b>・預售 <b className="rp-n">{r.recv.pre}</b></span>
             {r.recv.land === 0
               ? <span className="rp-pill" data-bad>● 土地 0 筆：疑似這批未匯入，不代表沒有成交</span>
-              : <span className="rp-pill">土地 <b className="rp-n">{r.recv.land}</b> 筆</span>}
-            <span className="rp-pill">解約 <b className="rp-n">{r.recv.cancel}</b> 筆（開放資料常漏標，只能當下限）</span>
-            {r.batch.rescan && <span className="rp-pill" data-warn>這批是補掃舊資料，多為補登件</span>}
-            {r.prevDate && !view && <span className="rp-pill">「較上批」比的是 {rocDate(r.prevDate)}</span>}
+ : <span className="rp-pill" data-warn={landGap(r) ? true : undefined}>土地 <b className="rp-n">{fmtInt(r.recv.land)}</b> 筆{landGap(r) && '（偏少，可能漏匯）'}</span>}
+            <span className="rp-pill">解約 <b className="rp-n">{r.recv.cancel}</b> 筆（{month && '依解約日；'}開放資料常漏標，只能當下限）</span>
+            {month && isEarly(month.progress.new) && (
+              <span className="rp-pill" data-warn>
+                新成屋是初估：過去同一時點只收到 {Math.round(month.progress.new.lo! * 100)}–{Math.round(month.progress.new.hi! * 100)}%，當時均價和最後差 {signed(month.progress.new.errLo!)}～{signed(month.progress.new.errHi!)} 萬/坪
+              </span>
+            )}
+            {'batch' in r && r.batch.rescan && <span className="rp-pill" data-warn>這批是補掃舊資料，多為補登件</span>}
+            {'batch' in r && r.prevDate && !view && <span className="rp-pill">「較上批」比的是 {rocDate(r.prevDate)}</span>}
           </div>
 
           <nav aria-label="區塊導覽" className="rp-anchors">
-            {SECTIONS.filter(s => s.id !== 'area' || (r.areas && !view)).map(s => <a key={s.id} href={`#${s.id}`}>{s.label}</a>)}
+            {SECTIONS.filter(s => (s.id === 'area' ? r.areas && !view : s.id === 'trend' ? month && !view : s.id === 'bands' ? !!month : true)).map(s => <a key={s.id} href={`#${s.id}`}>{s.label}</a>)}
           </nav>
 
           {/* 第一排：價格 */}
@@ -438,6 +495,10 @@ export default function ReportView() {
             <MixCard seg="new" r={r} view={view} />
           </section>
 
+          {/* 月報：走勢（全市）、總價帶（單區頁也跟著算那一區） */}
+          {month && !view && <TrendCard r={month} print={print} />}
+          {month && <BandCard rows={shown.rows} title={view ? `${view.name}${cur}` : cur} print={print} />}
+
           {/* 分區比較：單區頁收起行政區表，只留該區裡的重劃區；列印時重劃區與土地表並排成一頁 */}
           {r.areas && !view && <DistrictTable r={r} onPick={pickArea} print={print} />}
           {r.areas && print && (
@@ -449,12 +510,12 @@ export default function ReportView() {
           {r.areas && !print && view?.area.kind !== 'zone' && <ZoneTable r={r} view={view} onPick={pickArea} print={false} />}
 
           {/* 列印時錨點提前：前一頁兩張分區表下方剛好放得下，不留半頁空白 */}
-          {print && <AnchorCard anchors={shown.anchors} name="" />}
+          {print && <AnchorCard anchors={shown.anchors} name="" cur={cur} />}
 
           {/* 建案雷達：新案＋既有建案異動 */}
           <div id="radar" className="rp-split" style={{ scrollMarginTop: 'calc(var(--nav-h) + 60px)' }}>
-            <Section id="radar-new" title="新案雷達" sub={`本批首次揭露 ${shown.newProjects.length} 案`}>
-              {shown.newProjects.length === 0 && <p className="rp-empty">{view?.name}本批沒有首次出現的預售建案</p>}
+            <Section id="radar-new" title="新案雷達" sub={`${cur}${month ? '首次成交' : '首次揭露'} ${shown.newProjects.length} 案`}>
+              {shown.newProjects.length === 0 && <p className="rp-empty">{view?.name}{cur}沒有首次出現的預售建案</p>}
               {shown.newProjects.slice(0, 6).map(p => (
                 <div key={`${p.district}-${p.name}`} className="rp-newp">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
@@ -462,7 +523,7 @@ export default function ReportView() {
                     <span style={{ fontSize: 'var(--text-xs)', color: 'var(--brass-400)' }}>{p.district}</span>
                   </div>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>
-                    {p.bt}・本批 {p.n} 戶・{p.pmin === p.pmax ? `${p.pmin}` : `${p.pmin}–${p.pmax}`} 坪
+                    {p.bt}・{cur} {p.n} 戶・{p.pmin === p.pmax ? `${p.pmin}` : `${p.pmin}–${p.pmax}`} 坪
                   </span>
                   <div style={{ display: 'flex', gap: 18 }}>
                     <span className="rp-n" style={{ color: 'var(--text-strong)' }}>{fmt1(p.avgUp)} <small className="rp-unit">萬/坪</small></span>
@@ -471,10 +532,15 @@ export default function ReportView() {
                 </div>
               ))}
               {shown.newProjects.length > 6 && <p className="rp-empty">另有 {shown.newProjects.length - 6} 案，見下方明細</p>}
-              <p className="rp-foot">首次揭露＝這批之前從未出現過的「行政區＋建案名」。</p>
+              <p className="rp-foot">{month ? `首次成交＝${cur}以前` : '首次揭露＝這批之前'}從未出現過的「行政區＋建案名」。</p>
             </Section>
 
-            <Section id="radar-chg" title="既有建案異動" sub={`本批 ≥3 戶的 ${shown.changes.length} 案`}
+            {month && (
+              <Section id="radar-rank" title="建案成交排行" sub={`${view?.name ?? ''}${cur}預售 ${shown.pre.n && !view ? `${r.pre.n} 筆、` : ''}${(view ?? month).projects.length} 案`}>
+                <ProjectTable projects={(view ?? month).projects} name={view?.name ?? ''} period={cur} />
+              </Section>
+            )}
+            {!month && <Section id="radar-chg" title="既有建案異動" sub={`本批 ≥3 戶的 ${shown.changes.length} 案`}
               right={<span className="rp-sub" style={{ marginLeft: 0 }}>本批均價偏離本案歷史 ±{CHG_FLAG_PCT}% 才標示{shown.changes.some(c => Math.abs(c.diffPct) >= CHG_FLAG_PCT) ? '' : '（本批無）'}</span>}>
               {shown.changes.length === 0 ? <p className="rp-empty">{view?.name}本批沒有 3 戶以上的既有建案</p> : (
                 <div className="rp-scroll">
@@ -503,10 +569,10 @@ export default function ReportView() {
                 </div>
               )}
               <p className="rp-foot">單位：萬/坪。▢＝原始資料遺失的罕用字。歷史戶數少的建案（剛開賣）差異參考性較低。</p>
-            </Section>
+            </Section>}
           </div>
 
-          {!print && <AnchorCard anchors={shown.anchors} name={view?.name ?? ''} />}
+          {!print && <AnchorCard anchors={shown.anchors} name={view?.name ?? ''} cur={cur} />}
 
           <div id="status" className={r.areas && r.recv.land > 0 && !print ? 'rp-stack rp-jump' : 'rp-two rp-jump'}>
             {r.areas && r.recv.land > 0 && !print ? (
@@ -518,14 +584,14 @@ export default function ReportView() {
               </div>
             ) : (
               <div className="rp-card">
-                <h2 className="rp-h2">建地雷達：本批土地 <span className="rp-n">{r.recv.land}</span> 筆</h2>
+                <h2 className="rp-h2">建地雷達：{cur}土地 <span className="rp-n">{r.recv.land}</span> 筆</h2>
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', lineHeight: 1.6 }}>
                   {r.areas ? '各使用分區的單價見前面的「土地使用分區」表；' : ''}逐筆與分區行情見 <a href="/land">土地頁</a>。
                 </span>
               </div>
             )}
             <div className="rp-card">
-              <h2 className="rp-h2">解約：{cityOnly}本批 <span className="rp-n">{r.recv.cancel}</span> 筆</h2>
+              <h2 className="rp-h2">解約：{cityOnly}{cur} <span className="rp-n">{r.recv.cancel}</span> 筆</h2>
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', lineHeight: 1.6 }}>
                 開放資料常漏標解約，數字只能當下限；各建案解約見 <a href="/projects/cancellations">解約頁</a>。
               </span>
@@ -534,9 +600,9 @@ export default function ReportView() {
 
           <Funnel r={r} view={view} />
 
-          <Section id="rows" title="逐筆明細" sub={`${view ? `${view.name}本期 ` : ''}${shown.rows.length} 筆（新成屋 0–5 年＋預售）`}>
+          <Section id="rows" title="逐筆明細" sub={`${view ? `${view.name}${curLabel(r)} ` : ''}${shown.rows.length} 筆（新成屋 0–5 年＋預售）`}>
             {/* key：換區時重設篩選與頁碼 */}
-            <DetailTable key={areaKey(view?.area ?? null)} rows={shown.rows} batchDate={r.batch.date} printAll={print} area={view?.name} />
+            <DetailTable key={areaKey(view?.area ?? null)} rows={shown.rows} file={'month' in r ? `月報明細_${rocDate(r.month).replace('/', '')}` : `旬報明細_${rocDate(r.batch.date).replace(/\//g, '')}`} dense={!!month} printAll={print} area={view?.name} />
           </Section>
 
           <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-faint)' }}>
@@ -550,10 +616,10 @@ export default function ReportView() {
 
 /* ───────── 新成屋錨點 ───────── */
 
-function AnchorCard({ anchors, name }: { anchors: AnchorRow[]; name: string }) {
+function AnchorCard({ anchors, name, cur }: { anchors: AnchorRow[]; name: string; cur: string }) {
   return (
-    <Section id="anchor" title="新成屋錨點" sub={`${name}屋齡 0–5 年大樓／華廈，本批單價前 5 名（預售定價參考）`}>
-      {anchors.length === 0 ? <p className="rp-empty">{name}本批沒有屋齡 0–5 年的大樓或華廈成交</p> : (
+    <Section id="anchor" title="新成屋錨點" sub={`${name}屋齡 0–5 年大樓／華廈，${cur}單價前 5 名（預售定價參考）`}>
+      {anchors.length === 0 ? <p className="rp-empty">{name}{cur}沒有屋齡 0–5 年的大樓或華廈成交</p> : (
         <div className="rp-scroll">
           <table className="rp-table" style={{ minWidth: 620 }}>
             <thead><tr>
@@ -578,16 +644,17 @@ function AnchorCard({ anchors, name }: { anchors: AnchorRow[]; name: string }) {
   )
 }
 
-function Funnel({ r, view }: { r: BatchReport; view: AreaView | null }) {
+function Funnel({ r, view }: { r: AnyReport; view: AreaView | null }) {
   const f = r.funnel
   const g = (k: string) => f[k] ?? 0
   const older = g('mid') + g('old') + g('unk')
   const steps: { label: string; v: string; hi?: boolean }[] = [
-    { label: '本批收到成屋', v: String(r.recv.ex) },
+    { label: 'month' in r ? `${curLabel(r)}成屋` : '本批收到成屋', v: String(r.recv.ex) },
     { label: '預售交屋二次申報', v: `−${g('dup')}` },
     { label: '特殊關係', v: `−${g('special')}` },
     { label: '非住宅或無價格', v: `−${g('nonres')}` },
-    { label: '補登舊件（交易日 3 個月前）', v: `−${g('late')}` },
+    // 月報依交易月歸類，補登件已回到原本的月份
+    ...('month' in r ? [] : [{ label: '補登舊件（交易日 3 個月前）', v: `−${g('late')}` }]),
     { label: '屋齡 6 年以上或不明', v: `−${older}` },
     { label: '新成屋 0–5 年', v: String(g('new')), hi: true },
   ]
@@ -676,6 +743,27 @@ const CSS = `
   .rp-funnel div { flex: 1 1 110px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-sunken); font-size: var(--text-xs); color: var(--text-muted); }
   .rp-funnel b { font-size: var(--text-lg); font-weight: 600; color: var(--text-strong); }
   .rp-funnel div[data-hi] { background: color-mix(in srgb, var(--clay-500) 16%, transparent); border: 1px solid color-mix(in srgb, var(--clay-400) 50%, transparent); color: var(--clay-400); }
+  .rp-early { margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: var(--text-2xs); font-weight: 400; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); }
+  .rp-new { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: var(--text-3xs); background: var(--accent-wash); color: var(--accent-tint); }
+  .rp-warn { margin: 0; padding: 8px 12px; border-radius: var(--radius-md); font-size: var(--text-xs); background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--text-default); }
+  .rp-charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 24px; }
+  .rp-charts[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rp { --rp-ln-pre: #d08a24; --rp-ln-new: #a8502f; }
+  :root[data-theme="light"] .rp { --rp-ln-pre: #c9821f; --rp-ln-new: #8a3f24; }
+  .rp-lname { font-size: 12px; fill: var(--text-default); paint-order: stroke; stroke: var(--surface-card); stroke-width: 4px; stroke-linejoin: round; }
+  .rp-share { display: flex; align-items: center; gap: 8px; }
+  .rp-share b { width: 46px; text-align: right; font-weight: 400; flex: none; }
+  .rp-share > span { flex: 1; min-width: 40px; height: 12px; }
+  .rp-share i { display: block; height: 100%; min-width: 2px; border-radius: 0 3px 3px 0; }
+  .rp-tick { font-family: var(--font-mono); font-size: 11px; fill: var(--text-muted); }
+  .rp-key { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--text-2xs); color: var(--text-default); }
+  .rp-key span, .rp-tip span { display: inline-flex; align-items: center; gap: 6px; }
+  .rp-key i, .rp-tip i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .rp-key i[data-hollow] { box-sizing: border-box; border: 1.5px dashed var(--text-muted); }
+  .rp-tip { position: absolute; z-index: 3; pointer-events: none; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; white-space: nowrap;
+    border-radius: var(--radius-md); border: 1px solid var(--border-control); background: var(--surface-card); box-shadow: var(--shadow-card); font-size: var(--text-2xs); color: var(--text-default); }
+  .rp-tip b { color: var(--text-strong); }
+  .rp-tight th, .rp-tight td { padding: 5px 6px; }
   .rp-jump { scroll-margin-top: calc(var(--nav-h) + 60px); }
   .rp-stack { display: flex; flex-direction: column; gap: 14px; }
   .rp-headrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; }
@@ -712,6 +800,8 @@ const CSS = `
     .rp-kpi-v { font-size: var(--text-2xl); }
   }
   /* 列印版（?print=1）與瀏覽器列印：藏網站外框、控制項與區塊導覽，卡片不跨頁切開 */
+  .rp[data-print] .rp-tight th, .rp[data-print] .rp-tight td { padding: 3px 6px; line-height: 1.4; }
+  .rp[data-print] .rp-dense td { padding: 3px 8px; font-size: 11px; line-height: 1.35; }
   .rp[data-print] .rp-controls, .rp[data-print] .rp-anchors { display: none; }
   @media print {
     body > :not(.tra-page) { display: none !important; }

@@ -1,8 +1,8 @@
-name: 旬報凍結存檔與 PDF
+name: 旬報、月報凍結存檔與 PDF
 # 執行標題：網站「建立報表」按鈕與手動觸發會帶批次日期，方便在 Actions 列表辨認
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('旬報 {0}', inputs.since && format('回補 {0} 起', inputs.since) || inputs.date || '最新一批') || '旬報排程' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.month && format('月報 {0}', inputs.month) || format('旬報 {0}', inputs.since && format('回補 {0} 起', inputs.since) || inputs.date || '最新一批')) || '報告排程' }}
 
-# 每批匯入後：算旬報 → 凍結存檔（Storage＋data_reports）→ 印 PDF → 上傳 Google Drive
+# 每批匯入後：算旬報（21 日那批再加兩份月報）→ 凍結存檔（Storage＋data_reports）→ 印 PDF → 上傳 Google Drive
 # 程式與說明見 scripts/reports/run.ts；內容跟最新版一樣就不出新版，重跑不會重複
 on:
   schedule:
@@ -17,6 +17,9 @@ on:
         required: false
       since:
         description: '回補：這天（含）以後的每一批，例 2026-06-11（填了就不看 date）'
+        required: false
+      month:
+        description: '只做這個交易月的月報 YYYY-MM（填了就不看其他欄）'
         required: false
 
 # 同時只跑一個，避免兩次執行搶同一個版本號
@@ -57,8 +60,10 @@ jobs:
           # 手動輸入經環境變數傳入，不直接拼進指令（避免注入）
           INPUT_DATE: ${{ inputs.date }}
           INPUT_SINCE: ${{ inputs.since }}
+          INPUT_MONTH: ${{ inputs.month }}
         run: |
           args=()
-          if [ -n "$INPUT_SINCE" ]; then args+=(--since "$INPUT_SINCE")
+          if [ -n "$INPUT_MONTH" ]; then args+=(--month "$INPUT_MONTH")
+          elif [ -n "$INPUT_SINCE" ]; then args+=(--since "$INPUT_SINCE")
           elif [ -n "$INPUT_DATE" ]; then args+=(--date "$INPUT_DATE"); fi
           npx tsx scripts/reports/run.ts "${args[@]}"

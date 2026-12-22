@@ -5,8 +5,8 @@
  * print（PDF 列印版）：區名不做成按鈕，重劃區與土地表左右並排、欄位縮短。
  */
 import type { ReactNode } from 'react'
-import { FEW_N, areaFromKey, areaKey, baseLabel, diffOf, priceCell, rankDistricts, type Area, type AreaView } from '@/lib/reportAreas'
-import { SMALL_N, fmt1, fmtInt, type BatchReport, type LandClass, type LandStat, type Seg } from '@/lib/reports'
+import { FEW_N, areaFromKey, areaKey, baseLabel, curLabel, diffOf, priceCell, rankDistricts, type Area, type AreaView } from '@/lib/reportAreas'
+import { SMALL_N, fmt1, fmtInt, isEarly, type AnyReport, type LandClass, type LandStat, type Seg } from '@/lib/reports'
 
 type Pick = (a: Area) => void
 
@@ -22,7 +22,7 @@ function Diff({ v }: { v: number | null }) {
 
 /* ───────── 看哪一區 ───────── */
 
-export function AreaBar({ r, view, onPick }: { r: BatchReport; view: AreaView | null; onPick: Pick }) {
+export function AreaBar({ r, view, onPick }: { r: AnyReport; view: AreaView | null; onPick: Pick }) {
   const { top, others } = rankDistricts(r)
   const districts = [...top, ...others]
   // 換期後這一區可能完全沒有成交：仍列在選單裡，才不會選單顯示的跟頁面不一樣
@@ -43,7 +43,7 @@ export function AreaBar({ r, view, onPick }: { r: BatchReport; view: AreaView | 
       {view && <button type="button" className="rp-btn" onClick={() => onPick(null)}>返回全市</button>}
       <span>
         {!view ? '選一區後，價格、圓餅、建案、明細都只算那一區'
-          : view.useBase ? `只看${view.name}（${view.district}）。單期筆數太少，價格與圓餅用${base}，下面的建案與明細是本期`
+          : view.useBase ? `只看${view.name}（${view.district}）。單期筆數太少，價格與圓餅用${base}，下面的建案與明細是${curLabel(r)}`
           : `只看${view.name}${view.area.kind === 'zone' ? `（${view.district}）` : ''}。PDF 是全市版，不含單區頁`}
       </span>
     </div>
@@ -54,10 +54,13 @@ export function AreaBar({ r, view, onPick }: { r: BatchReport; view: AreaView | 
 
 const SEG_HEAD: Record<Seg, string> = { pre: 'var(--brass-400)', new: 'var(--clay-400)' }
 
-export function DistrictTable({ r, onPick, print }: { r: BatchReport; onPick: Pick; print: boolean }) {
+export function DistrictTable({ r, onPick, print }: { r: AnyReport; onPick: Pick; print: boolean }) {
   const { top, others, min } = rankDistricts(r)
   const base = baseLabel(r)
   const k = r.areas!.baseDates.length
+  const cur = curLabel(r)
+  // 新成屋還沒收齊時均價會偏低，跟到齊的月份比會變成假跌，不標漲跌
+  const early = 'month' in r && isEarly(r.progress.new)
 
   const cells = (d: string, seg: Seg) => {
     const rows = r.rows.filter(x => x.district === d && x.seg === seg)
@@ -67,12 +70,12 @@ export function DistrictTable({ r, onPick, print }: { r: BatchReport; onPick: Pi
     const extra = seg === 'pre' ? new Set(rows.map(x => x.name)).size : rows.filter(x => x.bt === '透天厝').length
     return [
       <td key={`${seg}n`} className="rp-n"><b>{rows.length}</b> <small>筆{extra > 0 && (seg === 'pre' ? `／${extra} 案` : `／透天 ${extra}`)}</small></td>,
-      <td key={`${seg}p`} className="rp-n">{c.tag && <small>{c.tag} </small>}<Diff v={diffOf(rows, b)} /><b>{c.up}</b>{c.tp && <small>／{c.tp}</small>}</td>,
+      <td key={`${seg}p`} className="rp-n">{c.tag && <small>{c.tag} </small>}<Diff v={seg === 'new' && early ? null : diffOf(rows, b)} /><b>{c.up}</b>{c.tp && <small>／{c.tp}</small>}</td>,
       ...(base ? [<td key={`${seg}b`} className="rp-n">{b && b.n >= FEW_N ? fmt1(b.avgUp) : '—'} <small>{b?.n ?? 0} 筆</small></td>] : []),
     ]
   }
   const head = (seg: Seg) => [
-    <th key={`${seg}n`} style={{ color: SEG_HEAD[seg] }}>{seg === 'pre' ? '預售' : '新成屋'} 本期</th>,
+    <th key={`${seg}n`} style={{ color: SEG_HEAD[seg] }}>{seg === 'pre' ? '預售' : '新成屋'} {cur}</th>,
     <th key={`${seg}p`} style={{ color: SEG_HEAD[seg] }}>單價／總價</th>,
     ...(base ? [<th key={`${seg}b`} style={{ color: SEG_HEAD[seg] }}>{base}單價</th>] : []),
   ]
@@ -82,7 +85,7 @@ export function DistrictTable({ r, onPick, print }: { r: BatchReport; onPick: Pi
         <h2 id="area-h" className="rp-h2">行政區比較</h2>
         {!print && <span className="rp-sub">點區名，整頁只看那一區</span>}
       </div>
-      {top.length === 0 ? <p className="rp-empty">本批沒有納入統計的成交</p> : (
+      {top.length === 0 ? <p className="rp-empty">{cur}沒有納入統計的成交</p> : (
         <div className="rp-scroll">
           <table className="rp-table rp-pin" style={{ minWidth: 900 }}>
             <thead><tr><th className="l">行政區</th>{head('pre')}{head('new')}</tr></thead>
@@ -99,7 +102,7 @@ export function DistrictTable({ r, onPick, print }: { r: BatchReport; onPick: Pi
       )}
       {others.length > 0 && (
         <div className="rp-others">
-          <span>其他 {others.length} 區（{base}不到 {min} 筆、本期有成交），預售／新成屋筆數：</span>
+          <span>其他 {others.length} 區（{base}不到 {min} 筆、{cur}有成交），預售／新成屋筆數：</span>
           {others.map(d => (
             <span key={d} style={{ whiteSpace: 'nowrap' }}>
               <AreaName name={d} print={print} onClick={() => onPick({ kind: 'district', id: d })} />{' '}
@@ -111,7 +114,7 @@ export function DistrictTable({ r, onPick, print }: { r: BatchReport; onPick: Pi
       <p className="rp-foot">
         單價：萬/坪；總價：萬。
         {base
-          ? <>{base}{k >= 3 && `約 ${Math.round(k / 3)} 個月`}，不含本期，預售與新成屋分開算。▲▼ 是本期單價比{base}高或低多少，兩邊都滿 {SMALL_N} 筆才標。</>
+          ? <>{base}{!r.areas!.unit && k >= 3 && `約 ${Math.round(k / 3)} 個月`}，不含{cur}，預售與新成屋分開算。▲▼ 是{cur}單價比{base}高或低多少，兩邊都滿 {SMALL_N} 筆才標{early && '；新成屋還沒收齊，先不標'}。</>
           : '這是最早的一批，沒有更早的批次可以比。'}
         只有 1–2 筆時列實際價格，不算平均。
       </p>
@@ -122,26 +125,27 @@ export function DistrictTable({ r, onPick, print }: { r: BatchReport; onPick: Pi
 /* ───────── 重劃區與生活圈 ───────── */
 
 /** view：行政區單區頁時只列該區裡的重劃區；沒有就整塊不顯示 */
-export function ZoneTable({ r, view, onPick, print }: { r: BatchReport; view: AreaView | null; onPick: Pick; print: boolean }) {
+export function ZoneTable({ r, view, onPick, print }: { r: AnyReport; view: AreaView | null; onPick: Pick; print: boolean }) {
   const a = r.areas!
   const zones = view ? a.zones.filter(z => z.district === view.district) : a.zones
   if (!zones.length) return null
   const base = baseLabel(r)
+  const cur = curLabel(r)
   const cells = (id: string, seg: Seg) => {
     const rows = a.zoneRows.filter(x => x.zone === id && x.seg === seg)
     const c = priceCell(rows)
     const projects = seg === 'pre' ? new Set(rows.map(x => x.project ?? '')).size : 0
-    const cur = r.rows.filter(x => x.zone === id && x.seg === seg).length
+    const n = r.rows.filter(x => x.zone === id && x.seg === seg).length
     return [
       <td key={`${seg}b`} className="rp-n">{c.tag && <small>{c.tag} </small>}<b>{c.up}</b> <small>{rows.length} 筆{projects > 0 && `／${projects} 案`}</small></td>,
-      <td key={`${seg}c`} className="rp-n">{cur}{!print && ' 筆'}</td>,
+      <td key={`${seg}c`} className="rp-n">{n}{!print && ' 筆'}</td>,
     ]
   }
   const head = (seg: Seg) => {
     const label = seg === 'pre' ? '預售' : '新成屋'
     return [
       <th key={`${seg}b`} style={{ color: SEG_HEAD[seg] }}>{label} {base || '前期'}單價</th>,
-      <th key={`${seg}c`} style={{ color: SEG_HEAD[seg] }}>{print ? '本期' : `${label} 本期`}</th>,
+      <th key={`${seg}c`} style={{ color: SEG_HEAD[seg] }}>{print ? cur : `${label} ${cur}`}</th>,
     ]
   }
   return (
@@ -187,10 +191,16 @@ const LAND_ROWS: { cls: LandClass; name: string; memo?: string }[] = [
   { cls: 'pub', name: '公設與道路', memo: '只列筆數' },
   { cls: 'oth', name: '其他' },
 ]
+/** 月報：土地筆數明顯低於平常時的提醒（多半是還沒收齊或漏匯，不是成交變少）；正常回 null */
+export function landGap(r: AnyReport): string | null {
+  if (!('month' in r) || !r.landUsual || r.recv.land >= r.landUsual * 0.7) return null
+  return `${curLabel(r)}只收到 ${fmtInt(r.recv.land)} 筆，過去 12 個月通常約 ${fmtInt(r.landUsual)} 筆：多半是還沒收齊或漏匯，不代表成交變少。`
+}
+
 /** 可比筆數不到這個數只列筆數 */
 const LAND_MIN = 5
 
-export function LandTable({ r, view, print, right }: { r: BatchReport; view: AreaView | null; print: boolean; right?: ReactNode }) {
+export function LandTable({ r, view, print, right }: { r: AnyReport; view: AreaView | null; print: boolean; right?: ReactNode }) {
   const land = r.areas!.land
   const byDistrict = view?.area.kind === 'district'
   const stats: LandStat[] = byDistrict ? land.district[view.district] ?? [] : land.all
@@ -200,11 +210,12 @@ export function LandTable({ r, view, print, right }: { r: BatchReport; view: Are
   return (
     <section aria-labelledby="land-h" className="rp-card">
       <div className="rp-headrow">
-        <h2 id="land-h" className="rp-h2">{print ? '土地使用分區' : '建地：'}{print ? '（' : byDistrict ? view.name : '全市'}本期{print ? ' ' : '土地 '}<span className="rp-n">{fmtInt(total)}</span> 筆{print && '）'}</h2>
+        <h2 id="land-h" className="rp-h2">{print ? '土地使用分區' : '建地：'}{print ? '（' : byDistrict ? view.name : '全市'}{curLabel(r)}{print ? ' ' : '土地 '}<span className="rp-n">{fmtInt(total)}</span> 筆{print && '）'}</h2>
         {right}
       </div>
+      {landGap(r) && <p className="rp-warn">{landGap(r)}</p>}
       {view?.area.kind === 'zone' && <p className="rp-empty">土地多以地號登記，無法用路名歸到重劃區，這張表維持全市。</p>}
-      {rows.length === 0 ? <p className="rp-empty">{view?.name}本期沒有土地成交</p> : (
+      {rows.length === 0 ? <p className="rp-empty">{view?.name}{curLabel(r)}沒有土地成交</p> : (
         <div className="rp-scroll">
           <table className="rp-table rp-pin" style={{ minWidth: print ? undefined : 620 }}>
             <thead><tr>

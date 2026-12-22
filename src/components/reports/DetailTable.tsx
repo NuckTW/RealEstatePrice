@@ -22,7 +22,7 @@ function displayName(r: DetailRow): string {
 }
 
 /** 匯出 CSV（加 BOM，Excel 開中文才不會亂碼） */
-function downloadCsv(rows: DetailRow[], batchDate: string, area?: string) {
+function downloadCsv(rows: DetailRow[], file: string, area?: string) {
   const head = ['市場', '交易日', '行政區', '建案或門牌', '型態', '樓層', '房', '坪數', '單價(萬/坪)', '總價(萬)', '屋齡']
   const esc = (v: string | number | null) => {
     const s = v == null ? '' : String(v)
@@ -36,13 +36,13 @@ function downloadCsv(rows: DetailRow[], batchDate: string, area?: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `旬報明細_${rocDate(batchDate).replace(/\//g, '')}${area ? `_${area}` : ''}.csv`
+  a.download = `${file}${area ? `_${area}` : ''}.csv`
   a.click()
   URL.revokeObjectURL(url)
 }
 
-/** printAll：PDF 列印版，全部列出、不顯示篩選與分頁；area：單區頁的區名（rows 已篩好，只用在檔名並收起行政區篩選） */
-export default function DetailTable({ rows, batchDate, printAll = false, area }: { rows: DetailRow[]; batchDate: string; printAll?: boolean; area?: string }) {
+/** file：CSV 檔名（不含副檔名）；dense：列印時縮小列距（月報筆數多）；printAll：PDF 列印版，全部列出、不顯示篩選與分頁；area：單區頁的區名（rows 已篩好，只用在檔名並收起行政區篩選） */
+export default function DetailTable({ rows, file, printAll = false, dense = false, area }: { rows: DetailRow[]; file: string; dense?: boolean; printAll?: boolean; area?: string }) {
   const [seg, setSeg] = useState<SegFilter>('all')
   const [district, setDistrict] = useState('')
   const [sort, setSort] = useState<Sort>('date')
@@ -90,13 +90,13 @@ export default function DetailTable({ rows, batchDate, printAll = false, area }:
         <select aria-label="排序" className="rp-select" value={sort} onChange={e => { setSort(e.target.value as Sort); reset() }}>
           {SORTS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
         </select>
-        <button type="button" className="rp-btn" style={{ marginLeft: 'auto' }} onClick={() => downloadCsv(filtered, batchDate, area)}>
+        <button type="button" className="rp-btn" style={{ marginLeft: 'auto' }} onClick={() => downloadCsv(filtered, file, area)}>
           下載 CSV（{filtered.length} 筆）
         </button>
       </div>
 
       <div className="rp-scroll">
-        <table className="rp-table" style={{ minWidth: 860 }}>
+        <table className={`rp-table${dense ? ' rp-dense' : ''}`} style={{ minWidth: 860 }}>
           <thead>
             <tr>
               <th className="l">市場</th><th className="l">交易日</th><th className="l">行政區</th><th className="l">建案／門牌</th>

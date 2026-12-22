@@ -9,7 +9,7 @@
 import { isLandDistrict } from './land'
 import {
   ROOM_ORDER, SMALL_N, TYPE_ORDER, fmt1, fmtInt,
-  type AnchorRow, type AreaStat, type BatchReport, type BuildingType, type DetailRow, type ProjectChg, type ProjectNew,
+  type AnchorRow, type AnyReport, type AreaStat, type BuildingType, type DetailRow, type ProjectChg, type ProjectNew, type ProjectRank,
   type RoomBucket, type RoomStat, type Seg, type SegSummary,
 } from './reports'
 
@@ -21,6 +21,7 @@ export const FEW_N = 3
 /** 行政區表常駐門檻：前 9 批合計筆數（批次不足 9 批時按比例降） */
 const TOP_MIN = 20
 const FULL_BASE = 9
+const FULL_BASE_MONTHS = 3
 
 /* ───────── 網址 ?district=永康區、?zone=pingshi ───────── */
 
@@ -106,10 +107,11 @@ function roomStats(rows: StatRow[]): Partial<Record<'住宅大樓' | '華廈', R
  * 行政區表：前 N 批合計滿門檻的常駐（成交量大到小），其他只在本期有成交時收成一列。
  * 最早一批沒有基準（N = 0）：本期有成交的全部列出。
  */
-export function rankDistricts(r: BatchReport): { top: string[]; others: string[]; min: number } {
+export function rankDistricts(r: AnyReport): { top: string[]; others: string[]; min: number } {
   const a = r.areas
   if (!a) return { top: [], others: [], min: 0 }
-  const min = Math.ceil((TOP_MIN * Math.min(a.baseDates.length, FULL_BASE)) / FULL_BASE)
+  const full = a.unit === 'month' ? FULL_BASE_MONTHS : FULL_BASE
+  const min = Math.ceil((TOP_MIN * Math.min(a.baseDates.length, full)) / full)
   const cur = new Map<string, number>()
   for (const x of r.rows) cur.set(x.district, (cur.get(x.district) ?? 0) + 1)
   const base = (d: string) => (a.district[d]?.pre?.n ?? 0) + (a.district[d]?.new?.n ?? 0)
@@ -121,8 +123,10 @@ export function rankDistricts(r: BatchReport): { top: string[]; others: string[]
   return { top, others: all.filter(d => base(d) < min && count(d)).sort(by(count)), min }
 }
 
-/** 「前 9 批」；沒有更早的批次時回空字串 */
-export const baseLabel = (r: BatchReport) => (r.areas?.baseDates.length ? `前 ${r.areas.baseDates.length} 批` : '')
+/** 「前 9 批」「前 3 個月」；沒有更早的批次時回空字串 */
+export const baseLabel = (r: AnyReport) => (r.areas?.baseDates.length ? `前 ${r.areas.baseDates.length} ${r.areas.unit === 'month' ? '個月' : '批'}` : '')
+/** 本期的稱呼：旬報「本期」、月報直接寫月份「10 月」 */
+export const curLabel = (r: AnyReport) => ('month' in r ? `${Number(r.month.slice(5))} 月` : '本期')
 
 /* ───────── 單區檢視 ───────── */
 
@@ -135,16 +139,18 @@ export interface AreaView {
   period: string
   useBase: boolean
   pre: SegSummary; neu: SegSummary
-  rooms: BatchReport['rooms']
+  rooms: AnyReport['rooms']
   /** 本期逐筆（這一區） */
   rows: DetailRow[]
   newProjects: ProjectNew[]; changes: ProjectChg[]; anchors: AnchorRow[]
+  /** 建案成交排行（月報才有） */
+  projects: ProjectRank[]
   /** 1–2 筆時顯示的實際價格 */
   few: Partial<Record<Seg, { up: string; tp: string }>>
 }
 
 /** 找不到這一區（網址亂打、或這份存檔還沒有分區）回 null，畫面顯示全市 */
-export function buildAreaView(r: BatchReport, area: Area): AreaView | null {
+export function buildAreaView(r: AnyReport, area: Area): AreaView | null {
   const a = r.areas
   if (!a || !area) return null
   const zone = area.kind === 'zone' ? a.zones.find(z => z.id === area.id) : undefined
@@ -169,12 +175,13 @@ export function buildAreaView(r: BatchReport, area: Area): AreaView | null {
   }
   return {
     area, name, district, useBase,
-    period: useBase ? baseLabel(r) : '本期',
+    period: useBase ? baseLabel(r) : curLabel(r),
     pre: segSummary(seg('pre')), neu: segSummary(seg('new')),
     rooms: { pre: roomStats(seg('pre')), new: roomStats(seg('new')) },
     rows, few,
     newProjects: r.newProjects.filter(inArea),
     changes: r.changes.filter(inArea),
+    projects: 'month' in r ? r.projects.filter(inArea) : [],
     anchors: rows
       .filter(x => x.seg === 'new' && (x.bt === '住宅大樓' || x.bt === '華廈'))
       .sort((p, q) => q.up - p.up || (p.id < q.id ? -1 : 1))

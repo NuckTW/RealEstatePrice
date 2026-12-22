@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { savePassword, usePassword } from '@/lib/chatPassword'
+import type { ReportKind } from '@/lib/reports'
 
 type Phase =
   | { k: 'idle' }
@@ -19,7 +20,8 @@ type Phase =
 const POLL_MS = 15_000
 const GIVE_UP_MS = 20 * 60_000
 
-export default function BuildButton({ date, archived, onDone }: { date: string; archived: boolean; onDone: () => void }) {
+/** period：旬報的批次寫入日，或月報的交易月份 */
+export default function BuildButton({ kind, period, archived, onDone }: { kind: ReportKind; period: string; archived: boolean; onDone: () => void }) {
   const pw = usePassword()
   const [phase, setPhase] = useState<Phase>({ k: 'idle' })
   const [input, setInput] = useState('')
@@ -30,7 +32,7 @@ export default function BuildButton({ date, archived, onDone }: { date: string; 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 期別改變時重設按鈕狀態
     setPhase(p => (p.k === 'running' || p.k === 'sending' ? p : { k: 'idle' }))
-  }, [date])
+  }, [kind, period])
 
   async function start(password: string) {
     setPhase({ k: 'sending' })
@@ -38,7 +40,7 @@ export default function BuildButton({ date, archived, onDone }: { date: string; 
       const res = await fetch('/api/reports/build', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-chat-password': password },
-        body: JSON.stringify({ date }),
+        body: JSON.stringify(kind === 'month' ? { month: period } : { date: period }),
       })
       const j = (await res.json().catch(() => ({}))) as { since?: string; error?: string }
       if (res.status === 401) { savePassword(''); setPhase({ k: 'error', msg: '密碼錯誤，請重新輸入' }); return }
