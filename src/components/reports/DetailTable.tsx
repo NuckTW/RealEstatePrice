@@ -22,7 +22,7 @@ function displayName(r: DetailRow): string {
 }
 
 /** 匯出 CSV（加 BOM，Excel 開中文才不會亂碼） */
-function downloadCsv(rows: DetailRow[], batchDate: string) {
+function downloadCsv(rows: DetailRow[], batchDate: string, area?: string) {
   const head = ['市場', '交易日', '行政區', '建案或門牌', '型態', '樓層', '房', '坪數', '單價(萬/坪)', '總價(萬)', '屋齡']
   const esc = (v: string | number | null) => {
     const s = v == null ? '' : String(v)
@@ -30,19 +30,19 @@ function downloadCsv(rows: DetailRow[], batchDate: string) {
   }
   const lines = rows.map(r => [
     SEG_META[r.seg].label, rocDate(r.date), r.district, displayName(r), r.bt, r.floor ? cleanText(r.floor) : '',
-    r.rooms ?? '', r.ping ?? '', r.up, r.tp, r.age ?? '',
+    r.rooms ?? '', r.ping ?? '', fmt1(r.up), Math.round(r.tp), r.age ?? '',
   ].map(esc).join(','))
   const blob = new Blob(['\uFEFF' + [head.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `旬報明細_${rocDate(batchDate).replace(/\//g, '')}.csv`
+  a.download = `旬報明細_${rocDate(batchDate).replace(/\//g, '')}${area ? `_${area}` : ''}.csv`
   a.click()
   URL.revokeObjectURL(url)
 }
 
-/** printAll：PDF 列印版，全部列出、不顯示篩選與分頁 */
-export default function DetailTable({ rows, batchDate, printAll = false }: { rows: DetailRow[]; batchDate: string; printAll?: boolean }) {
+/** printAll：PDF 列印版，全部列出、不顯示篩選與分頁；area：單區頁的區名（rows 已篩好，只用在檔名並收起行政區篩選） */
+export default function DetailTable({ rows, batchDate, printAll = false, area }: { rows: DetailRow[]; batchDate: string; printAll?: boolean; area?: string }) {
   const [seg, setSeg] = useState<SegFilter>('all')
   const [district, setDistrict] = useState('')
   const [sort, setSort] = useState<Sort>('date')
@@ -81,14 +81,16 @@ export default function DetailTable({ rows, batchDate, printAll = false }: { row
             </button>
           ))}
         </div>
-        <select aria-label="行政區" className="rp-select" value={district} onChange={e => { setDistrict(e.target.value); reset() }}>
-          <option value="">全部行政區</option>
-          {districts.map(d => <option key={d} value={d}>{d}</option>)}
-        </select>
+        {!area && (
+          <select aria-label="行政區" className="rp-select" value={district} onChange={e => { setDistrict(e.target.value); reset() }}>
+            <option value="">全部行政區</option>
+            {districts.map(d => <option key={d} value={d}>{d}</option>)}
+          </select>
+        )}
         <select aria-label="排序" className="rp-select" value={sort} onChange={e => { setSort(e.target.value as Sort); reset() }}>
           {SORTS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
         </select>
-        <button type="button" className="rp-btn" style={{ marginLeft: 'auto' }} onClick={() => downloadCsv(filtered, batchDate)}>
+        <button type="button" className="rp-btn" style={{ marginLeft: 'auto' }} onClick={() => downloadCsv(filtered, batchDate, area)}>
           下載 CSV（{filtered.length} 筆）
         </button>
       </div>

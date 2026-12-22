@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { cachedQuery, runQuery } from '@/lib/queries/client'
 import { fetchArchives } from '@/lib/queries/reports'
-import { buildBatchContent, listBatches, prevBatchOf } from '@/lib/reportBuild'
+import { buildBatchContent, listBatches } from '@/lib/reportBuild'
 import { pdfFileName, storagePublicUrl, type ArchiveInfo, type ArchivedBatch, type BatchContent, type BatchReport } from '@/lib/reports'
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
     }
     if (wantVersion != null) return NextResponse.json({ error: '查無這個版本' }, { status: 404 })
 
-    const content = await buildBatchContent(cachedQuery, batch, prevBatchOf(batches, batch.date)?.date ?? null)
+    const content = await buildBatchContent(cachedQuery, batch, batches)
     const body: BatchReport = { ...content, batches, archive: null }
     return NextResponse.json(body)
   } catch (err) {

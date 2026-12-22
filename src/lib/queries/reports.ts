@@ -18,6 +18,9 @@
  */
 // 不 import client.ts（裡面有 next/cache）：排程腳本（scripts/reports）在 Next 之外也要用同一套 SQL，
 // 所以查詢函式由呼叫端傳入（網站傳 cachedQuery、腳本直接呼叫 execute_query）
+import { ZONES, zoneCondition } from '../zones'
+import { LAND_SCOPE_SQL, ZONE_CLASS_SQL } from './landScope'
+
 export type Row = Record<string, unknown>
 export type Runner = (sql: string) => Promise<Row[]>
 
@@ -56,6 +59,46 @@ function assertDate(d: string): string {
   return d
 }
 
+/** 重劃區／生活圈代號（zones.ts 的 id），不在任何一區為 NULL；用在有 district、address、project_name 欄的查詢 */
+const ZONE_ID_SQL = `CASE ${ZONES.map(z => `WHEN ${zoneCondition(z)} THEN '${z.id}'`).join(' ')} END`
+
+/**
+ * 逐筆分類（CTE x0、x）：旬報本批、上一批與「前 N 批」基準共用，確保同一套口徑。dates 要先過 assertDate。
+ * 分類 g 是互斥的（漏斗用），依序判定：
+ *   預售：pre_ok / pre_special / pre_nonres
+ *   成屋：dup（預售交屋二次申報）→ special → nonres（非住宅或無價格）→ late（補登舊件）
+ *        → new（0–5 年）/ mid（6–10）/ old（11 年以上）/ unk（屋齡不明）
+ */
+const classifiedCte = (dates: string[]) => `
+    x0 AS (
+      SELECT ${CD_SQL()} AS cd, is_presale, transaction_date, district, serial_number,
+        NULLIF(TRIM(project_name), '') AS pn, project_name, address, floor, rooms, main_use, notes,
+        unit_price_sqm, total_price,
+        ${AGE_SQL} AS age, ${BT_SQL} AS bt,
+        unit_price_sqm * 3.3058 / 10000                              AS up,
+        total_price / 10000.0                                        AS tp,
+        (building_area_sqm - COALESCE(parking_area_sqm, 0)) * 0.3025 AS ping
+      FROM transactions
+      WHERE ${dates.length ? `${CD_SQL()} IN (${dates.map(d => `'${d}'`).join(', ')})` : 'false'}
+    ),
+    x AS (
+      SELECT *,
+        CASE
+          WHEN is_presale THEN CASE
+            WHEN COALESCE(notes, '') LIKE '%特殊關係%' THEN 'pre_special'
+            WHEN NOT (${RESIDENTIAL_SQL}) THEN 'pre_nonres'
+            ELSE 'pre_ok' END
+          WHEN COALESCE(notes, '') LIKE '%預售屋、或土地及建物分件登記%' OR COALESCE(age, 0) < 0 THEN 'dup'
+          WHEN COALESCE(notes, '') LIKE '%特殊關係%' THEN 'special'
+          WHEN NOT (${RESIDENTIAL_SQL}) THEN 'nonres'
+          WHEN transaction_date < cd - INTERVAL '3 months' THEN 'late'
+          WHEN age BETWEEN 0 AND 5  THEN 'new'
+          WHEN age BETWEEN 6 AND 10 THEN 'mid'
+          WHEN age > 10 THEN 'old'
+          ELSE 'unk' END AS g
+      FROM x0
+    )`
+
 /** 批次清單：寫入日、成屋/預售筆數、最新交易日 */
 export function fetchBatches(run: Runner): Promise<Row[]> {
   return run(`
@@ -74,45 +117,12 @@ export function fetchBatches(run: Runner): Promise<Row[]> {
 /**
  * 一批的完整旬報（一次查完，回傳一列 j 欄位的 JSON）。
  * prev：上一個一般批次的寫入日（算「較上批」用），沒有就傳 null。
- *
- * 分類 g 是互斥的（漏斗用），依序判定：
- *   預售：pre_ok / pre_special / pre_nonres
- *   成屋：dup（預售交屋二次申報）→ special → nonres（非住宅或無價格）→ late（補登舊件）
- *        → new（0–5 年）/ mid（6–10）/ old（11 年以上）/ unk（屋齡不明）
  */
 export function fetchBatchReport(run: Runner, date: string, prev: string | null): Promise<Row[]> {
   const d = assertDate(date)
   const p = prev ? assertDate(prev) : null
-  const dates = p ? `'${d}', '${p}'` : `'${d}'`
   return run(`
-    WITH x0 AS (
-      SELECT ${CD_SQL()} AS cd, is_presale, transaction_date, district, serial_number,
-        NULLIF(TRIM(project_name), '') AS pn, address, floor, rooms, main_use, notes,
-        unit_price_sqm, total_price,
-        ${AGE_SQL} AS age, ${BT_SQL} AS bt,
-        unit_price_sqm * 3.3058 / 10000                              AS up,
-        total_price / 10000.0                                        AS tp,
-        (building_area_sqm - COALESCE(parking_area_sqm, 0)) * 0.3025 AS ping
-      FROM transactions
-      WHERE ${CD_SQL()} IN (${dates})
-    ),
-    x AS (
-      SELECT *,
-        CASE
-          WHEN is_presale THEN CASE
-            WHEN COALESCE(notes, '') LIKE '%特殊關係%' THEN 'pre_special'
-            WHEN NOT (${RESIDENTIAL_SQL}) THEN 'pre_nonres'
-            ELSE 'pre_ok' END
-          WHEN COALESCE(notes, '') LIKE '%預售屋、或土地及建物分件登記%' OR COALESCE(age, 0) < 0 THEN 'dup'
-          WHEN COALESCE(notes, '') LIKE '%特殊關係%' THEN 'special'
-          WHEN NOT (${RESIDENTIAL_SQL}) THEN 'nonres'
-          WHEN transaction_date < cd - INTERVAL '3 months' THEN 'late'
-          WHEN age BETWEEN 0 AND 5  THEN 'new'
-          WHEN age BETWEEN 6 AND 10 THEN 'mid'
-          WHEN age > 10 THEN 'old'
-          ELSE 'unk' END AS g
-      FROM x0
-    ),
+    WITH ${classifiedCte(p ? [d, p] : [d])},
     -- 本批納入統計的：預售住宅＋新成屋
     s AS (
       SELECT *, CASE WHEN is_presale THEN 'pre' ELSE 'new' END AS seg
@@ -179,12 +189,67 @@ export function fetchBatchReport(run: Runner, date: string, prev: string | null)
           FROM s WHERE seg = 'new' AND bt IN ('住宅大樓', '華廈') ORDER BY s.up DESC, s.serial_number LIMIT 5) a),
       'rows', (SELECT json_agg(r ORDER BY r.d DESC, r.up DESC, r.id) FROM (
           SELECT serial_number AS id, seg, transaction_date::text AS d, district, pn, address, bt, floor, rooms, age,
-            ROUND(ping::numeric, 1) AS ping, ROUND(up::numeric, 1) AS up, ROUND(tp::numeric) AS tp
+            ${ZONE_ID_SQL} AS zone,
+            -- 單價、總價多留幾位：分區頁由前端拿逐筆重算平均，先四捨五入會差 0.1
+            ROUND(ping::numeric, 1) AS ping, ROUND(up::numeric, 3) AS up, ROUND(tp::numeric, 1) AS tp
           FROM s) r),
       'land', (SELECT COUNT(*)::int FROM land_transactions WHERE ${CD_SQL()} = '${d}'),
       'cancel', (SELECT COUNT(*)::int FROM presale_cancellations
                  WHERE (moved_at AT TIME ZONE 'Asia/Taipei')::date = '${d}')
     ) AS j
+  `)
+}
+
+/**
+ * 分區基準：前 N 個一般批次（baseDates，不含本批與補掃）逐筆合併。
+ * dist：行政區 × 市場的筆數與平均；zrows：落在重劃區／生活圈的逐筆（單區頁的價格、型態、房數由前端算）。
+ */
+export function fetchAreaBase(run: Runner, baseDates: string[]): Promise<Row[]> {
+  return run(`
+    WITH ${classifiedCte(baseDates.map(assertDate))},
+    s AS (
+      SELECT *, CASE WHEN is_presale THEN 'pre' ELSE 'new' END AS seg, ${ZONE_ID_SQL} AS zone
+      FROM x WHERE g IN ('pre_ok', 'new')
+    )
+    SELECT json_build_object(
+      'dist', (SELECT json_agg(a ORDER BY a.district, a.seg) FROM (
+          SELECT district, seg, COUNT(*)::int AS n,
+            ROUND(AVG(up)::numeric, 3) AS avg_up, ROUND(AVG(tp)::numeric, 1) AS avg_tp
+          FROM s GROUP BY 1, 2) a),
+      'zrows', (SELECT json_agg(r ORDER BY r.zone, r.seg, r.id) FROM (
+          SELECT zone, seg, serial_number AS id, district, pn, bt, rooms, ROUND(ping::numeric, 1) AS ping,
+            ROUND(up::numeric, 3) AS up, ROUND(tp::numeric, 1) AS tp
+          FROM s WHERE zone IS NOT NULL) r)
+    ) AS j
+  `)
+}
+
+/**
+ * 本批土地的使用分區統計：全市（is_all = 1）與各行政區。
+ * 分組沿用土地頁的 ZONE_CLASS_SQL，但丁種建築用地（工業性質）從非都市建地拆出來成 nind；
+ * ok＝可比（LAND_SCOPE_SQL：排除持分、特殊關係、公設、政府標讓售），單價與面積只算可比的。
+ */
+export function fetchBatchLand(run: Runner, date: string): Promise<Row[]> {
+  const pct = (q: number, col: string, digits: number) =>
+    `ROUND((percentile_cont(${q}) WITHIN GROUP (ORDER BY ${col}) FILTER (WHERE ok))::numeric, ${digits})`
+  return run(`
+    SELECT GROUPING(district)::int AS is_all, district, cls, COUNT(*)::int AS n,
+      COUNT(*) FILTER (WHERE ok)::int AS ok,
+      ${pct(0.25, 'up', 1)} AS p25, ${pct(0.5, 'up', 1)} AS p50, ${pct(0.75, 'up', 1)} AS p75,
+      ${pct(0.5, 'ping', 0)} AS ping
+    FROM (
+      SELECT district,
+        CASE (${ZONE_CLASS_SQL()})
+          WHEN 'nbld' THEN CASE WHEN non_urban_category = '丁種建築用地' THEN 'nind' ELSE 'nbld' END
+          WHEN 'uoth' THEN 'oth' WHEN 'noth' THEN 'oth' WHEN 'unk' THEN 'oth'
+          ELSE (${ZONE_CLASS_SQL()}) END AS cls,
+        ${LAND_SCOPE_SQL()} AS ok,
+        unit_price_sqm * 3.3058 / 10000 AS up, land_area_sqm / 3.3058 AS ping
+      FROM land_transactions
+      WHERE ${CD_SQL()} = '${assertDate(date)}'
+    ) q
+    GROUP BY GROUPING SETS ((cls), (district, cls))
+    ORDER BY 1 DESC, 2, 3
   `)
 }
 
