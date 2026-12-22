@@ -36,6 +36,31 @@ export interface DetailRow {
   id: string; seg: Seg; date: string; district: string; name: string; isProject: boolean
   bt: string; floor: string | null; rooms: number | null; age: number | null
   ping: number | null; up: number; tp: number
+  /** 重劃區／生活圈代號（zones.ts）；2026-12-22 以前的存檔沒有這欄 */
+  zone?: string | null
+}
+
+/* ── 分區（2026-12-22 加入，較早的凍結檔沒有） ── */
+
+export interface AreaStat { n: number; avgUp: number | null; avgTp: number | null }
+/** 前 N 批落在重劃區／生活圈的一筆 */
+export interface ZoneBaseRow {
+  zone: string; seg: Seg; district: string; project: string | null
+  bt: string; rooms: number | null; ping: number | null; up: number; tp: number
+}
+/** 土地使用分區：住、商、工、丁種建地、甲乙丙建地、都市農業、農牧、公設道路、其他 */
+export type LandClass = 'res' | 'com' | 'ind' | 'nind' | 'nbld' | 'uagr' | 'nagr' | 'pub' | 'oth'
+/** ok＝可比筆數；p25/p50/p75＝地坪單價（萬/坪）、ping＝面積中位數（坪），都只算可比的 */
+export interface LandStat { cls: LandClass; n: number; ok: number; p25: number | null; p50: number | null; p75: number | null; ping: number | null }
+export interface AreaContent {
+  /** 基準用的前幾個一般批次（新到舊，最多 9 批；不含本批與補掃） */
+  baseDates: string[]
+  /** 產生當時的重劃區清單（之後改規則不影響舊報告） */
+  zones: { id: string; name: string; district: string }[]
+  /** 行政區 → 市場 → 前 N 批合計 */
+  district: Record<string, Partial<Record<Seg, AreaStat>>>
+  zoneRows: ZoneBaseRow[]
+  land: { all: LandStat[]; district: Record<string, LandStat[]> }
 }
 
 /** 凍結存檔資訊（網站顯示用；Google Drive 檔案 id 是使用者私人的，不對外） */
@@ -65,6 +90,8 @@ export interface BatchReport {
   changes: ProjectChg[]
   anchors: AnchorRow[]
   rows: DetailRow[]
+  /** 分區資料；2026-12-22 以前的凍結檔沒有 */
+  areas?: AreaContent
 }
 
 /** 凍結存檔的報告內容（不含期別選單與存檔資訊） */

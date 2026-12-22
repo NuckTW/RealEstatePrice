@@ -25,7 +25,7 @@ import { chromium, type Browser } from 'playwright-core'
 import { ROOT, need, runner, supabaseAdmin } from './env'
 import { DRIVE_ROOT, driveCredsFromEnv, uploadPdf } from './drive'
 import { fetchArchives, type Row } from '../../src/lib/queries/reports'
-import { buildBatchContent, listBatches, prevBatchOf } from '../../src/lib/reportBuild'
+import { buildBatchContent, listBatches } from '../../src/lib/reportBuild'
 import {
   REPORT_BUCKET, archivePath, pdfFileName, rocDate, storagePublicUrl,
   type ArchivedBatch, type BatchContent, type BatchInfo,
@@ -142,7 +142,7 @@ function summary(c: BatchContent) {
 }
 
 async function processBatch(b: BatchInfo, batches: BatchInfo[]) {
-  const content = await buildBatchContent(run, b, prevBatchOf(batches, b.date)?.date ?? null)
+  const content = await buildBatchContent(run, b, batches)
   const hash = sha256(canonical(content))
   const versions = await fetchArchives(run, 'batch', b.date)
   let cur: Row | undefined = versions[0]

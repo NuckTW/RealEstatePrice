@@ -3,11 +3,15 @@
  * 確保網頁即時計算與凍結存檔是同一套算法。
  * ⚠️ 不可 import next/* 或 '@/…' 別名路徑：腳本用 tsx 在 Next 之外直接跑。
  */
-import { fetchBatches, fetchBatchReport, RESCAN_DAYS, type Row, type Runner } from './queries/reports'
+import { fetchAreaBase, fetchBatches, fetchBatchLand, fetchBatchReport, RESCAN_DAYS, type Row, type Runner } from './queries/reports'
 import {
   ROOM_ORDER, TYPE_ORDER, cleanText,
-  type BatchContent, type BatchInfo, type BuildingType, type PriceStat, type RoomBucket, type RoomStat, type Seg, type SegSummary,
+  type AreaContent, type BatchContent, type BatchInfo, type BuildingType, type LandClass, type LandStat, type PriceStat, type RoomBucket, type RoomStat, type Seg, type SegSummary,
 } from './reports'
+import { ZONES } from './zones'
+
+/** 分區基準往前取幾個一般批次（每月 3 批，9 批約 3 個月） */
+export const BASE_BATCHES = 9
 
 const num = (v: unknown) => (v == null ? 0 : Number(v) || 0)
 const numOrNull = (v: unknown) => (v == null ? null : Number(v))
@@ -30,6 +34,40 @@ export async function listBatches(run: Runner): Promise<BatchInfo[]> {
 export function prevBatchOf(batches: BatchInfo[], date: string): BatchInfo | null {
   const idx = batches.findIndex(b => b.date === date)
   return idx < 0 ? null : batches.slice(idx + 1).find(b => !b.rescan) ?? null
+}
+
+/** 分區基準：往前最多 BASE_BATCHES 個一般批次（不含本批與補掃；batches 由新到舊） */
+export function baseBatchesOf(batches: BatchInfo[], date: string): string[] {
+  const idx = batches.findIndex(b => b.date === date)
+  return idx < 0 ? [] : batches.slice(idx + 1).filter(b => !b.rescan).slice(0, BASE_BATCHES).map(b => b.date)
+}
+
+function buildAreas(baseDates: string[], base: Row[], landRows: Row[]): AreaContent {
+  const j = (base[0]?.j ?? {}) as Record<string, unknown>
+  const arr = (k: string) => (Array.isArray(j[k]) ? (j[k] as Row[]) : [])
+  const district: AreaContent['district'] = {}
+  for (const r of arr('dist')) {
+    ;(district[str(r.district)] ??= {})[r.seg as Seg] = { n: num(r.n), avgUp: numOrNull(r.avg_up), avgTp: numOrNull(r.avg_tp) }
+  }
+  const land: AreaContent['land'] = { all: [], district: {} }
+  for (const r of landRows) {
+    const s: LandStat = {
+      cls: str(r.cls) as LandClass, n: num(r.n), ok: num(r.ok),
+      p25: numOrNull(r.p25), p50: numOrNull(r.p50), p75: numOrNull(r.p75), ping: numOrNull(r.ping),
+    }
+    if (num(r.is_all) === 1) land.all.push(s)
+    else (land.district[str(r.district)] ??= []).push(s)
+  }
+  return {
+    baseDates,
+    zones: ZONES.map(z => ({ id: z.id, name: z.name, district: z.district })),
+    district,
+    zoneRows: arr('zrows').map(r => ({
+      zone: str(r.zone), seg: r.seg as Seg, district: str(r.district), project: r.pn == null ? null : cleanText(str(r.pn)),
+      bt: str(r.bt), rooms: numOrNull(r.rooms), ping: numOrNull(r.ping), up: num(r.up), tp: num(r.tp),
+    })),
+    land,
+  }
 }
 
 function toStat(r: Row | undefined): PriceStat {
@@ -55,9 +93,15 @@ function segSummary(seg: Seg, kpi: Row[], prev: Row[]): SegSummary {
   }
 }
 
-/** 一批的完整旬報內容 */
-export async function buildBatchContent(run: Runner, batch: BatchInfo, prevDate: string | null): Promise<BatchContent> {
-  const rows = await fetchBatchReport(run, batch.date, prevDate)
+/** 一批的完整旬報內容（batches：全部批次、新到舊，用來找上一批與分區基準） */
+export async function buildBatchContent(run: Runner, batch: BatchInfo, batches: BatchInfo[]): Promise<BatchContent> {
+  const prevDate = prevBatchOf(batches, batch.date)?.date ?? null
+  const baseDates = baseBatchesOf(batches, batch.date)
+  const [rows, base, landRows] = await Promise.all([
+    fetchBatchReport(run, batch.date, prevDate),
+    fetchAreaBase(run, baseDates),
+    fetchBatchLand(run, batch.date),
+  ])
   const j = (rows[0]?.j ?? {}) as Record<string, unknown>
   const arr = (k: string) => (Array.isArray(j[k]) ? (j[k] as Row[]) : [])
 
@@ -111,8 +155,9 @@ export async function buildBatchContent(run: Runner, batch: BatchInfo, prevDate:
         id: str(r.id), seg: r.seg as Seg, date: str(r.d), district: str(r.district),
         name: pn ? cleanText(pn) : str(r.address), isProject: !!pn,
         bt: str(r.bt), floor: r.floor == null ? null : str(r.floor), rooms: numOrNull(r.rooms), age: numOrNull(r.age),
-        ping: numOrNull(r.ping), up: num(r.up), tp: num(r.tp),
+        ping: numOrNull(r.ping), up: num(r.up), tp: num(r.tp), zone: r.zone == null ? null : str(r.zone),
       }
     }),
+    areas: buildAreas(baseDates, base, landRows),
   }
 }

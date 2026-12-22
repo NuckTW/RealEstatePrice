@@ -2,18 +2,21 @@
 
 /**
  * 報告頁 A 版「雙軌對照」：預售（brass）與新成屋 0–5 年（clay）左右並排。
- * 版面順序（使用者指定）：價格 → 圓餅 → 各分析區塊 → 逐筆明細。
+ * 版面順序（使用者指定）：價格 → 圓餅 → 分區比較 → 各分析區塊 → 逐筆明細。
+ * 單區切換（?district=、?zone=）：用同一份內容的逐筆在前端重算（lib/reportAreas.ts）；PDF 一律全市版。
  * 有凍結存檔（排程每批產生）就顯示存檔版並可下載 PDF，沒有才即時計算；月報、累計戰情是下一階段。
  * ?print=1：PDF 列印版（scripts/reports/run.ts 用瀏覽器開這個網址印成 PDF）：藏控制項、明細全列。
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import Donut, { type Slice } from './Donut'
 import DetailTable from './DetailTable'
 import BuildButton from './BuildButton'
+import { AreaBar, DistrictTable, LandTable, ZoneTable } from './AreaTables'
+import { areaFromQuery, areaKey, areaToQuery, baseLabel, buildAreaView, FEW_N, type Area, type AreaView } from '@/lib/reportAreas'
 import {
   CHG_FLAG_PCT, ROOM_META, ROOM_ORDER, SEG_META, SKEW_FLAG, SMALL_N, TYPE_META,
   fmt1, fmtFloor, fmtInt, rocDate, rocDateTime, shortAddress, skew,
-  type BatchReport, type RoomStat, type Seg, type SegSummary,
+  type AnchorRow, type BatchReport, type RoomStat, type Seg, type SegSummary,
 } from '@/lib/reports'
 
 /* ───────── 資料載入 ───────── */
@@ -43,6 +46,7 @@ function useReport(date: string | null | undefined, version: number | null, nonc
 const SECTIONS = [
   { id: 'price', label: '價格' },
   { id: 'mix', label: '產品結構' },
+  { id: 'area', label: '分區' },
   { id: 'radar', label: '建案雷達' },
   { id: 'anchor', label: '新成屋錨點' },
   { id: 'status', label: '建地・解約' },
@@ -91,9 +95,37 @@ function Swatch({ color }: { color: string }) {
 
 /* ───────── 第一排：價格 ───────── */
 
-function PriceCard({ seg, s }: { seg: Seg; s: SegSummary }) {
+/** 單區頁的對照文字：行政區比前 N 批與全市，重劃區（主數字是前 N 批）比本期與全市 */
+function areaLines(r: BatchReport, v: AreaView, seg: Seg, k: 'up' | 'tp'): string[] {
+  const f = k === 'up' ? fmt1 : fmtInt
+  const city = seg === 'pre' ? r.pre : r.neu
+  const cityLine = `全市本期 ${f(k === 'up' ? city.avgUp : city.avgTp)}`
+  if (v.useBase) {
+    const cur = v.rows.filter(x => x.seg === seg)
+    const vals = cur.map(x => x[k])
+    const lo = Math.min(...vals), hi = Math.max(...vals)
+    return [
+      !cur.length ? '本期 0 筆'
+        : cur.length < FEW_N ? `本期 ${cur.length} 筆：${f(lo) === f(hi) ? f(lo) : `${f(lo)}–${f(hi)}`}`
+        : `本期 ${cur.length} 筆，平均 ${f(vals.reduce((a, b) => a + b, 0) / cur.length)}`,
+      cityLine,
+    ]
+  }
+  const base = baseLabel(r)
+  const b = v.area.kind === 'district' ? r.areas?.district[v.district]?.[seg] : undefined
+  if (!base) return [cityLine]
+  return [
+    b && b.n >= FEW_N ? `${base} ${f(k === 'up' ? b.avgUp : b.avgTp)}${k === 'up' ? `（${b.n} 筆）` : ''}` : `${base}只有 ${b?.n ?? 0} 筆`,
+    cityLine,
+  ]
+}
+
+function PriceCard({ seg, s, r, view }: { seg: Seg; s: SegSummary; r: BatchReport; view: AreaView | null }) {
   const meta = SEG_META[seg]
-  const sk = skew(s.avgUp, s.medUp)
+  const few = view?.few[seg]
+  // 樣本太少時平均與中位數的差沒有意義，不標「高價案拉動」
+  const sk = view && s.n < SMALL_N ? null : skew(s.avgUp, s.medUp)
+  const suffix = view?.useBase ? `（${view.period}）` : ''
   const bigRows = s.byType.filter(t => t.n >= SMALL_N)
   const maxUp = Math.max(0, ...bigRows.map(t => t.avgUp ?? 0))
   return (
@@ -102,17 +134,21 @@ function PriceCard({ seg, s }: { seg: Seg; s: SegSummary }) {
         <span style={{ fontSize: 'var(--text-base)', fontWeight: 600, color: meta.tint }}>
           {seg === 'pre' ? '預售' : '新成屋（屋齡 0–5 年）'}
         </span>
-        <span className="rp-n" style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>n={s.n}・平均 {fmt1(s.avgPing)} 坪</span>
+        <span className="rp-n" style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{view?.useBase && `${view.period} `}n={s.n}{s.n > 0 && `・平均 ${fmt1(s.avgPing)} 坪`}{view && s.n > 0 && s.n < SMALL_N && '・樣本少'}</span>
       </div>
       {s.n === 0 ? (
-        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>本批沒有符合條件的成交</p>
+        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>
+          {view ? `${view.name}${view.period}沒有${meta.label}成交。${areaLines(r, view, seg, 'up').join('；')}（萬/坪）` : '本批沒有符合條件的成交'}
+        </p>
       ) : (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
             <div className="rp-kpi">
-              <span className="rp-kpi-l">平均單價</span>
-              <span className="rp-kpi-v rp-n">{fmt1(s.avgUp)}<small> 萬/坪</small></span>
-              <span className="rp-kpi-s rp-n"><Delta cur={s.avgUp} prev={s.prev?.avgUp} />・中位 {fmt1(s.medUp)}</span>
+              <span className="rp-kpi-l">{few ? '單價（實際價格）' : `平均單價${suffix}`}</span>
+              <span className="rp-kpi-v rp-n">{few?.up ?? fmt1(s.avgUp)}<small> 萬/坪</small></span>
+              {view
+                ? areaLines(r, view, seg, 'up').map(t => <span key={t} className="rp-kpi-s rp-n">{t}</span>)
+                : <span className="rp-kpi-s rp-n"><Delta cur={s.avgUp} prev={s.prev?.avgUp} />・中位 {fmt1(s.medUp)}</span>}
               {sk != null && sk > SKEW_FLAG && (
                 <span className="rp-flag" title="平均數明顯高於中位數，代表本批有少數高單價成交把平均拉高，看行情請同時參考中位數">
                   高價案拉動 +{Math.round(sk * 100)}%
@@ -120,9 +156,11 @@ function PriceCard({ seg, s }: { seg: Seg; s: SegSummary }) {
               )}
             </div>
             <div className="rp-kpi">
-              <span className="rp-kpi-l">平均總價</span>
-              <span className="rp-kpi-v rp-n">{fmtInt(s.avgTp)}<small> 萬</small></span>
-              <span className="rp-kpi-s rp-n"><Delta cur={s.avgTp} prev={s.prev?.avgTp} digits={0} />・中位 {fmtInt(s.medTp)}</span>
+              <span className="rp-kpi-l">{few ? '總價（實際價格）' : `平均總價${suffix}`}</span>
+              <span className="rp-kpi-v rp-n">{few?.tp ?? fmtInt(s.avgTp)}<small> 萬</small></span>
+              {view
+                ? areaLines(r, view, seg, 'tp').map(t => <span key={t} className="rp-kpi-s rp-n">{t}</span>)
+                : <span className="rp-kpi-s rp-n"><Delta cur={s.avgTp} prev={s.prev?.avgTp} digits={0} />・中位 {fmtInt(s.medTp)}</span>}
             </div>
           </div>
           <table className="rp-table">
@@ -149,14 +187,23 @@ function PriceCard({ seg, s }: { seg: Seg; s: SegSummary }) {
   )
 }
 
-function GapPill({ pre, neu }: { pre: SegSummary; neu: SegSummary }) {
+/** strict：單區頁兩邊都要滿 10 筆才比（全市維持原本算法） */
+function GapPill({ pre, neu, strict }: { pre: SegSummary; neu: SegSummary; strict: boolean }) {
   const pct = (a: number | null, b: number | null) => (a != null && b ? (a / b - 1) * 100 : null)
-  const all = pct(pre.avgUp, neu.avgUp)
+  const enough = !strict || (pre.n >= SMALL_N && neu.n >= SMALL_N)
+  const all = enough ? pct(pre.avgUp, neu.avgUp) : null
   const tPre = pre.byType.find(t => t.bt === '住宅大樓')
   const tNew = neu.byType.find(t => t.bt === '住宅大樓')
   const sameOk = tPre && tNew && tPre.n >= SMALL_N && tNew.n >= SMALL_N
   const tower = sameOk ? pct(tPre.avgUp, tNew.avgUp) : null
   const sign = (v: number) => (v > 0 ? '+' : '')
+  if (!enough) return (
+    <div className="rp-gap">
+      <span className="rp-gap-l">預售比新成屋</span>
+      <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-strong)' }}>樣本不足</span>
+      <span style={{ fontSize: 'var(--text-3xs)', color: 'var(--text-faint)' }}>兩邊都滿 {SMALL_N} 筆才比</span>
+    </div>
+  )
   return (
     <div className="rp-gap">
       <span className="rp-gap-l">預售比新成屋</span>
@@ -196,7 +243,7 @@ function TypePie({ seg, s }: { seg: Seg; s: SegSummary }) {
   return (
     <div className="rp-pie">
       <span className="rp-pie-t">房屋類型</span>
-      {s.n < SMALL_N ? <SmallSample n={s.n} /> : (
+      {s.n < SMALL_N ? <SmallSample slices={slices} /> : (
         <Donut slices={slices} center={String(s.n)} sub="筆" label={`${SEG_META[seg].label}房屋類型：${slices.map(x => `${x.label} ${x.value} 筆`).join('、')}`} />
       )}
       <Legend items={s.byType.map(t => ({
@@ -207,11 +254,16 @@ function TypePie({ seg, s }: { seg: Seg; s: SegSummary }) {
   )
 }
 
-function SmallSample({ n }: { n: number }) {
+/** 不到 10 筆不畫圓餅，改成一條橫向件數條（件數與價格仍在下方圖例） */
+function SmallSample({ slices }: { slices: Slice[] }) {
+  const n = slices.reduce((a, s) => a + s.value, 0)
+  if (!n) return <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>沒有成交</span>
   return (
-    <div style={{ width: 120, height: 120, borderRadius: '50%', border: '1px dashed var(--border-strong)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, boxSizing: 'border-box' }}>
-      <span style={{ fontSize: 'var(--text-xs)' }}>樣本不足</span>
-      <span className="rp-n" style={{ fontSize: 'var(--text-3xs)', color: 'var(--text-muted)' }}>n={n}（&lt;{SMALL_N} 不畫圓餅）</span>
+    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div aria-hidden style={{ display: 'flex', gap: 2, height: 12 }}>
+        {slices.map(s => <span key={s.key} style={{ flex: `${s.value} 1 0`, background: s.color, borderRadius: 3 }} />)}
+      </div>
+      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textAlign: 'center' }}>只有 {n} 筆，不畫圓餅</span>
     </div>
   )
 }
@@ -223,12 +275,13 @@ function RoomPie({ seg, bt, stats }: { seg: Seg; bt: '住宅大樓' | '華廈'; 
   const unlabeled = list.find(s => s.rb === '0')?.n ?? 0
   const two3 = labeled.filter(s => s.rb === '2' || s.rb === '3').reduce((a, s) => a + s.n, 0)
   const title = `${bt === '住宅大樓' ? '住宅大樓' : '華廈'} 房數`
+  const slices: Slice[] = labeled.map(s => ({ key: s.rb, label: ROOM_META[s.rb].label, value: s.n, color: ROOM_META[s.rb].color, note: `平均 ${fmt1(s.avgUp)} 萬/坪、${fmtInt(s.avgTp)} 萬` }))
   return (
     <div className="rp-pie">
       <span className="rp-pie-t">{title}</span>
-      {n === 0 ? <SmallSample n={0} /> : n < SMALL_N ? <SmallSample n={n} /> : (
+      {n < SMALL_N ? <SmallSample slices={slices} /> : (
         <Donut
-          slices={labeled.map(s => ({ key: s.rb, label: ROOM_META[s.rb].label, value: s.n, color: ROOM_META[s.rb].color, note: `平均 ${fmt1(s.avgUp)} 萬/坪、${fmtInt(s.avgTp)} 萬` }))}
+          slices={slices}
           center={`${((two3 / n) * 100).toFixed(1)}%`} sub="2＋3 房"
           label={`${SEG_META[seg].label}${title}：${labeled.map(s => `${ROOM_META[s.rb].label} ${s.n} 筆`).join('、')}`}
         />
@@ -244,15 +297,16 @@ function RoomPie({ seg, bt, stats }: { seg: Seg; bt: '住宅大樓' | '華廈'; 
   )
 }
 
-function MixCard({ seg, r }: { seg: Seg; r: BatchReport }) {
-  const s = seg === 'pre' ? r.pre : r.neu
+function MixCard({ seg, r, view }: { seg: Seg; r: BatchReport; view: AreaView | null }) {
+  const src = view ?? r
+  const s = seg === 'pre' ? src.pre : src.neu
   return (
     <div className="rp-card">
-      <h3 className="rp-h3"><Swatch color={SEG_META[seg].color} />{seg === 'pre' ? '預售產品結構' : '新成屋（0–5 年）產品結構'}</h3>
+      <h3 className="rp-h3"><Swatch color={SEG_META[seg].color} />{seg === 'pre' ? '預售產品結構' : '新成屋（0–5 年）產品結構'}{view?.useBase && `・${view.period}`}</h3>
       <div className="rp-donuts">
         <TypePie seg={seg} s={s} />
-        <RoomPie seg={seg} bt="住宅大樓" stats={r.rooms[seg]['住宅大樓']} />
-        <RoomPie seg={seg} bt="華廈" stats={r.rooms[seg]['華廈']} />
+        <RoomPie seg={seg} bt="住宅大樓" stats={src.rooms[seg]['住宅大樓']} />
+        <RoomPie seg={seg} bt="華廈" stats={src.rooms[seg]['華廈']} />
       </div>
       <p className="rp-foot">類型：占比・平均單價（萬/坪）；房數：平均單價（萬/坪）｜平均總價（萬）。2＋3 房占比不含未標示房數的成交。</p>
     </div>
@@ -265,7 +319,9 @@ export default function ReportView() {
   const [date, setDate] = useState<string | null | undefined>(undefined)
   const [opts, setOpts] = useState<{ print: boolean; version: number | null }>({ print: false, version: null })
 
-  // 網址 ?date= 決定期別、?v= 版本、?print=1 列印版（不用 useSearchParams，免包 Suspense）
+  const [area, setArea] = useState<Area>(null)
+
+  // 網址 ?date= 決定期別、?v= 版本、?print=1 列印版、?district= / ?zone= 單區（不用 useSearchParams，免包 Suspense）
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
     const d = q.get('date')
@@ -273,6 +329,11 @@ export default function ReportView() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 掛載後才讀得到網址，只跑一次
     setOpts({ print: q.get('print') === '1', version: v && /^\d{1,4}$/.test(v) ? Number(v) : null })
     setDate(d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null)
+    setArea(areaFromQuery(q))
+    // 切換分區會留瀏覽紀錄：按上一頁回到前一個分區
+    const back = () => setArea(areaFromQuery(new URLSearchParams(window.location.search)))
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
   }, [])
 
   // nonce：「建立報表」完成後 +1，重新讀取（改讀剛產生的凍結版）
@@ -289,7 +350,20 @@ export default function ReportView() {
     window.history.replaceState(null, '', u)
   }
 
+  const pickArea = (a: Area) => {
+    if (areaKey(a) === areaKey(area)) return
+    setArea(a)
+    const u = new URL(window.location.href)
+    areaToQuery(u.searchParams, a)
+    window.history.pushState(null, '', u)
+    window.scrollTo(0, 0)
+  }
+
   const ar = r?.archive ?? null
+  // PDF 一律全市版；存檔沒有分區資料時 view 是 null（顯示全市）
+  const view = useMemo(() => (r && !print ? buildAreaView(r, area) : null), [r, area, print])
+  const shown = view ?? r
+  const cityOnly = view ? '全市' : ''
   return (
     <div className="rp" data-ready={r ? 'true' : undefined} data-print={print || undefined} data-archive-version={ar?.version}>
       <style>{CSS}</style>
@@ -322,7 +396,7 @@ export default function ReportView() {
             </select>
           )}
           {ar?.pdfUrl
-            ? <a className="rp-btn" href={ar.pdfUrl}>下載 PDF</a>
+            ? <a className="rp-btn" href={ar.pdfUrl}>{view ? '下載全市版 PDF' : '下載 PDF'}</a>
             : <button type="button" className="rp-btn" disabled>下載 PDF<small>（{ar ? 'PDF 產生中' : '尚未存檔'}）</small></button>}
           {r && <BuildButton date={r.batch.date} archived={!!ar} onDone={() => setNonce(n => n + 1)} />}
         </div>
@@ -331,40 +405,57 @@ export default function ReportView() {
       {error && <div className="rp-card" style={{ color: 'var(--negative)' }}>{error}</div>}
       {loading && !error && <div className="rp-card" style={{ color: 'var(--text-faint)', minHeight: 200 }}>報告計算中…（第一次開會花十幾秒）</div>}
 
-      {r && (
+      {r && shown && (
         <>
+          {!print && (r.areas
+            ? <AreaBar r={r} view={view} onPick={pickArea} />
+            : ar && <p className="rp-empty">這一版存檔時還沒有分區比較，按「重新產生」就會加上。</p>)}
+
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 'var(--text-xs)' }}>
-            <span className="rp-pill">本批收到　成屋 <b className="rp-n">{r.recv.ex}</b>・預售 <b className="rp-n">{r.recv.pre}</b></span>
+            <span className="rp-pill">{cityOnly}本批收到　成屋 <b className="rp-n">{r.recv.ex}</b>・預售 <b className="rp-n">{r.recv.pre}</b></span>
             {r.recv.land === 0
               ? <span className="rp-pill" data-bad>● 土地 0 筆：疑似這批未匯入，不代表沒有成交</span>
               : <span className="rp-pill">土地 <b className="rp-n">{r.recv.land}</b> 筆</span>}
             <span className="rp-pill">解約 <b className="rp-n">{r.recv.cancel}</b> 筆（開放資料常漏標，只能當下限）</span>
             {r.batch.rescan && <span className="rp-pill" data-warn>這批是補掃舊資料，多為補登件</span>}
-            {r.prevDate && <span className="rp-pill">「較上批」比的是 {rocDate(r.prevDate)}</span>}
+            {r.prevDate && !view && <span className="rp-pill">「較上批」比的是 {rocDate(r.prevDate)}</span>}
           </div>
 
           <nav aria-label="區塊導覽" className="rp-anchors">
-            {SECTIONS.map(s => <a key={s.id} href={`#${s.id}`}>{s.label}</a>)}
+            {SECTIONS.filter(s => s.id !== 'area' || (r.areas && !view)).map(s => <a key={s.id} href={`#${s.id}`}>{s.label}</a>)}
           </nav>
 
           {/* 第一排：價格 */}
           <section id="price" aria-label="價格" className="rp-price" style={{ scrollMarginTop: 'calc(var(--nav-h) + 60px)' }}>
-            <PriceCard seg="pre" s={r.pre} />
-            <GapPill pre={r.pre} neu={r.neu} />
-            <PriceCard seg="new" s={r.neu} />
+            <PriceCard seg="pre" s={shown.pre} r={r} view={view} />
+            <GapPill pre={shown.pre} neu={shown.neu} strict={!!view} />
+            <PriceCard seg="new" s={shown.neu} r={r} view={view} />
           </section>
 
           {/* 第二排：圓餅 */}
           <section id="mix" aria-label="產品結構" className="rp-pies" style={{ scrollMarginTop: 'calc(var(--nav-h) + 60px)' }}>
-            <MixCard seg="pre" r={r} />
-            <MixCard seg="new" r={r} />
+            <MixCard seg="pre" r={r} view={view} />
+            <MixCard seg="new" r={r} view={view} />
           </section>
+
+          {/* 分區比較：單區頁收起行政區表，只留該區裡的重劃區；列印時重劃區與土地表並排成一頁 */}
+          {r.areas && !view && <DistrictTable r={r} onPick={pickArea} print={print} />}
+          {r.areas && print && (
+            <div className="rp-two rp-keep">
+              <ZoneTable r={r} view={null} onPick={pickArea} print />
+              <LandTable r={r} view={null} print />
+            </div>
+          )}
+          {r.areas && !print && view?.area.kind !== 'zone' && <ZoneTable r={r} view={view} onPick={pickArea} print={false} />}
+
+          {/* 列印時錨點提前：前一頁兩張分區表下方剛好放得下，不留半頁空白 */}
+          {print && <AnchorCard anchors={shown.anchors} name="" />}
 
           {/* 建案雷達：新案＋既有建案異動 */}
           <div id="radar" className="rp-split" style={{ scrollMarginTop: 'calc(var(--nav-h) + 60px)' }}>
-            <Section id="radar-new" title="新案雷達" sub={`本批首次揭露 ${r.newProjects.length} 案`}>
-              {r.newProjects.length === 0 && <p className="rp-empty">本批沒有首次出現的預售建案</p>}
-              {r.newProjects.slice(0, 6).map(p => (
+            <Section id="radar-new" title="新案雷達" sub={`本批首次揭露 ${shown.newProjects.length} 案`}>
+              {shown.newProjects.length === 0 && <p className="rp-empty">{view?.name}本批沒有首次出現的預售建案</p>}
+              {shown.newProjects.slice(0, 6).map(p => (
                 <div key={`${p.district}-${p.name}`} className="rp-newp">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
                     <span style={{ fontSize: 'var(--text-base)', fontWeight: 600, color: 'var(--text-strong)' }}>{p.name}</span>
@@ -379,13 +470,13 @@ export default function ReportView() {
                   </div>
                 </div>
               ))}
-              {r.newProjects.length > 6 && <p className="rp-empty">另有 {r.newProjects.length - 6} 案，見下方明細</p>}
+              {shown.newProjects.length > 6 && <p className="rp-empty">另有 {shown.newProjects.length - 6} 案，見下方明細</p>}
               <p className="rp-foot">首次揭露＝這批之前從未出現過的「行政區＋建案名」。</p>
             </Section>
 
-            <Section id="radar-chg" title="既有建案異動" sub={`本批 ≥3 戶的 ${r.changes.length} 案`}
-              right={<span className="rp-sub" style={{ marginLeft: 0 }}>本批均價偏離本案歷史 ±{CHG_FLAG_PCT}% 才標示{r.changes.some(c => Math.abs(c.diffPct) >= CHG_FLAG_PCT) ? '' : '（本批無）'}</span>}>
-              {r.changes.length === 0 ? <p className="rp-empty">本批沒有 3 戶以上的既有建案</p> : (
+            <Section id="radar-chg" title="既有建案異動" sub={`本批 ≥3 戶的 ${shown.changes.length} 案`}
+              right={<span className="rp-sub" style={{ marginLeft: 0 }}>本批均價偏離本案歷史 ±{CHG_FLAG_PCT}% 才標示{shown.changes.some(c => Math.abs(c.diffPct) >= CHG_FLAG_PCT) ? '' : '（本批無）'}</span>}>
+              {shown.changes.length === 0 ? <p className="rp-empty">{view?.name}本批沒有 3 戶以上的既有建案</p> : (
                 <div className="rp-scroll">
                   <table className="rp-table" style={{ minWidth: 520 }}>
                     <thead><tr>
@@ -394,7 +485,7 @@ export default function ReportView() {
                       <th style={{ width: '18%' }}>本案歷史（戶）</th><th style={{ width: '14%' }}>差異</th>
                     </tr></thead>
                     <tbody>
-                      {r.changes.map(c => {
+                      {shown.changes.map(c => {
                         const flag = Math.abs(c.diffPct) >= CHG_FLAG_PCT
                         return (
                           <tr key={`${c.district}-${c.name}`}>
@@ -415,32 +506,12 @@ export default function ReportView() {
             </Section>
           </div>
 
-          <Section id="anchor" title="新成屋錨點" sub="屋齡 0–5 年大樓／華廈，本批單價前 5 名（預售定價參考）">
-            {r.anchors.length === 0 ? <p className="rp-empty">本批沒有屋齡 0–5 年的大樓或華廈成交</p> : (
-              <div className="rp-scroll">
-                <table className="rp-table" style={{ minWidth: 620 }}>
-                  <thead><tr>
-                    <th className="l" style={{ width: '36%' }}>門牌</th><th className="l" style={{ width: '10%' }}>型態</th>
-                    <th className="l" style={{ width: '8%' }}>樓層</th><th style={{ width: '8%' }}>屋齡</th><th style={{ width: '10%' }}>坪數</th>
-                    <th style={{ width: '16%' }}>單價（萬/坪）</th><th style={{ width: '12%' }}>總價（萬）</th>
-                  </tr></thead>
-                  <tbody>
-                    {r.anchors.map((a, i) => (
-                      <tr key={i}>
-                        <td className="l">{a.district}{shortAddress(a.address, a.district)}</td><td className="l">{a.bt}</td>
-                        <td className="l">{fmtFloor(a.floor)}</td><td className="rp-n">{a.age ?? '—'}</td><td className="rp-n">{fmt1(a.ping)}</td>
-                        <td className="rp-n"><Bar value={a.up} max={r.anchors[0].up} color={SEG_META.new.color}>{fmt1(a.up)}</Bar></td>
-                        <td className="rp-n">{fmtInt(a.tp)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Section>
+          {!print && <AnchorCard anchors={shown.anchors} name={view?.name ?? ''} />}
 
-          <div id="status" className="rp-two" style={{ scrollMarginTop: 'calc(var(--nav-h) + 60px)' }}>
-            {r.recv.land === 0 ? (
+          <div id="status" className={r.areas && r.recv.land > 0 && !print ? 'rp-stack rp-jump' : 'rp-two rp-jump'}>
+            {r.areas && r.recv.land > 0 && !print ? (
+              <LandTable r={r} view={view} print={false} right={<span className="rp-sub">逐筆見 <a href="/land">土地頁</a></span>} />
+            ) : r.recv.land === 0 ? (
               <div className="rp-card" data-bad>
                 <h2 className="rp-h2" style={{ color: 'var(--negative)' }}>建地雷達：這批沒有土地資料</h2>
                 <span style={{ fontSize: 'var(--text-xs)', lineHeight: 1.6 }}>每批通常都有土地成交，0 筆多半是匯入失敗（例如排程連不上內政部網站），不是全市零成交。補匯後本期會重算。</span>
@@ -449,22 +520,23 @@ export default function ReportView() {
               <div className="rp-card">
                 <h2 className="rp-h2">建地雷達：本批土地 <span className="rp-n">{r.recv.land}</span> 筆</h2>
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                  逐筆與分區行情見 <a href="/land">土地頁</a>。旬報內的建地明細（住宅區、面積、地坪單價）下一階段加入。
+                  {r.areas ? '各使用分區的單價見前面的「土地使用分區」表；' : ''}逐筆與分區行情見 <a href="/land">土地頁</a>。
                 </span>
               </div>
             )}
             <div className="rp-card">
-              <h2 className="rp-h2">解約：本批 <span className="rp-n">{r.recv.cancel}</span> 筆</h2>
+              <h2 className="rp-h2">解約：{cityOnly}本批 <span className="rp-n">{r.recv.cancel}</span> 筆</h2>
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', lineHeight: 1.6 }}>
                 開放資料常漏標解約，數字只能當下限；各建案解約見 <a href="/projects/cancellations">解約頁</a>。
               </span>
             </div>
           </div>
 
-          <Funnel r={r} />
+          <Funnel r={r} view={view} />
 
-          <Section id="rows" title="逐筆明細" sub={`${r.rows.length} 筆（新成屋 0–5 年＋預售）`}>
-            <DetailTable rows={r.rows} batchDate={r.batch.date} printAll={print} />
+          <Section id="rows" title="逐筆明細" sub={`${view ? `${view.name}本期 ` : ''}${shown.rows.length} 筆（新成屋 0–5 年＋預售）`}>
+            {/* key：換區時重設篩選與頁碼 */}
+            <DetailTable key={areaKey(view?.area ?? null)} rows={shown.rows} batchDate={r.batch.date} printAll={print} area={view?.name} />
           </Section>
 
           <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-faint)' }}>
@@ -476,7 +548,37 @@ export default function ReportView() {
   )
 }
 
-function Funnel({ r }: { r: BatchReport }) {
+/* ───────── 新成屋錨點 ───────── */
+
+function AnchorCard({ anchors, name }: { anchors: AnchorRow[]; name: string }) {
+  return (
+    <Section id="anchor" title="新成屋錨點" sub={`${name}屋齡 0–5 年大樓／華廈，本批單價前 5 名（預售定價參考）`}>
+      {anchors.length === 0 ? <p className="rp-empty">{name}本批沒有屋齡 0–5 年的大樓或華廈成交</p> : (
+        <div className="rp-scroll">
+          <table className="rp-table" style={{ minWidth: 620 }}>
+            <thead><tr>
+              <th className="l" style={{ width: '36%' }}>門牌</th><th className="l" style={{ width: '10%' }}>型態</th>
+              <th className="l" style={{ width: '8%' }}>樓層</th><th style={{ width: '8%' }}>屋齡</th><th style={{ width: '10%' }}>坪數</th>
+              <th style={{ width: '16%' }}>單價（萬/坪）</th><th style={{ width: '12%' }}>總價（萬）</th>
+            </tr></thead>
+            <tbody>
+              {anchors.map((a, i) => (
+                <tr key={i}>
+                  <td className="l">{a.district}{shortAddress(a.address, a.district)}</td><td className="l">{a.bt}</td>
+                  <td className="l">{fmtFloor(a.floor)}</td><td className="rp-n">{a.age ?? '—'}</td><td className="rp-n">{fmt1(a.ping)}</td>
+                  <td className="rp-n"><Bar value={a.up} max={anchors[0].up} color={SEG_META.new.color}>{fmt1(a.up)}</Bar></td>
+                  <td className="rp-n">{fmtInt(a.tp)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function Funnel({ r, view }: { r: BatchReport; view: AreaView | null }) {
   const f = r.funnel
   const g = (k: string) => f[k] ?? 0
   const older = g('mid') + g('old') + g('unk')
@@ -497,7 +599,8 @@ function Funnel({ r }: { r: BatchReport }) {
     b.late && `補登舊件 ${b.late.n} 筆、平均 ${fmt1(b.late.avgUp)} 萬/坪`,
   ].filter(Boolean).join('；')
   return (
-    <Section id="funnel" title={`成屋怎麼篩到 ${g('new')} 筆`} sub="每一筆只算進第一個符合的原因">
+    <Section id="funnel" title={`${view ? '全市' : ''}成屋怎麼篩到 ${g('new')} 筆`}
+      sub={view ? `其中${view.name} ${view.rows.filter(x => x.seg === 'new').length} 筆` : '每一筆只算進第一個符合的原因'}>
       <div className="rp-funnel">
         {steps.map(s => (
           <div key={s.label} data-hi={s.hi || undefined}>
@@ -573,7 +676,23 @@ const CSS = `
   .rp-funnel div { flex: 1 1 110px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-sunken); font-size: var(--text-xs); color: var(--text-muted); }
   .rp-funnel b { font-size: var(--text-lg); font-weight: 600; color: var(--text-strong); }
   .rp-funnel div[data-hi] { background: color-mix(in srgb, var(--clay-500) 16%, transparent); border: 1px solid color-mix(in srgb, var(--clay-400) 50%, transparent); color: var(--clay-400); }
+  .rp-jump { scroll-margin-top: calc(var(--nav-h) + 60px); }
+  .rp-stack { display: flex; flex-direction: column; gap: 14px; }
+  .rp-headrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; }
+  .rp-area { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border-radius: var(--radius-lg);
+    border: 1px solid var(--accent-wash-border); background: var(--accent-wash); font-size: var(--text-xs); color: var(--text-default); }
+  .rp-area label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-strong); }
+  .rp-go { border: 0; background: none; padding: 4px 0; font: inherit; font-weight: var(--weight-medium); color: var(--text-strong); cursor: pointer;
+    text-decoration: underline; text-decoration-color: var(--accent-wash-border); text-underline-offset: 4px; }
+  .rp-go:hover { color: var(--accent-tint); text-decoration-color: currentColor; }
+  .rp-others { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--bg-sunken); font-size: var(--text-xs); }
+  .rp-others > span:first-child { color: var(--text-muted); }
   .rp-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .rp-table b { font-weight: var(--weight-semibold); color: var(--text-strong); }
+  .rp-table small { font-size: var(--text-2xs); color: var(--text-muted); }
+  /* 手機左右滑動時固定第一欄，才知道是哪一區 */
+  .rp-pin th:first-child, .rp-pin td:first-child { position: sticky; left: 0; background: var(--surface-card); }
+  @media (max-width: 640px) { .rp-pin td:first-child small { display: block; } }
   .rp-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--text-xs); }
   .rp-table th { text-align: right; font-weight: var(--weight-medium); color: var(--text-muted); font-size: var(--text-2xs); padding: 7px 8px; border-bottom: 1px solid var(--border-control); white-space: nowrap; }
   .rp-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border-card); color: var(--text-default); white-space: nowrap; vertical-align: middle; }
@@ -600,7 +719,8 @@ const CSS = `
     .rp { max-width: none; padding: 0; gap: 12px; }
     .rp-controls, .rp-anchors { display: none !important; }
     .rp-card { box-shadow: none; }
-    .rp-card:not(#rows), .rp-newp, .rp-funnel div { break-inside: avoid; }
+    .rp-card:not(#rows), .rp-newp, .rp-funnel div, .rp-keep { break-inside: avoid; }
+    .rp-pin th:first-child, .rp-pin td:first-child { position: static; }
     .rp-scroll { overflow: visible; }
     .rp-table thead { display: table-header-group; }
     .rp-table tr { break-inside: avoid; }
