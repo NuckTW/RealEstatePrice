@@ -1,0 +1,69 @@
+name: 旬報、月報凍結存檔與 PDF
+# 執行標題：網站「建立報表」按鈕與手動觸發會帶批次日期，方便在 Actions 列表辨認
+run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.month && format('月報 {0}', inputs.month) || format('旬報 {0}', inputs.since && format('回補 {0} 起', inputs.since) || inputs.date || '最新一批')) || '報告排程' }}
+
+# 每批匯入後：算旬報（21 日那批再加兩份月報）→ 凍結存檔（Storage＋data_reports）→ 印 PDF → 上傳 Google Drive
+# 程式與說明見 scripts/reports/run.ts；內容跟最新版一樣就不出新版，重跑不會重複
+on:
+  schedule:
+    # 匯入日（1、11、21 日）與隔天的台灣 20:00（UTC 12:00）：
+    # 爬蟲排程常延到隔天、土地等資料也常在當天稍晚才手動匯入，晚上再存比較完整
+    - cron: '0 12 1,2,11,12,21,22 * *'
+  # 手動觸發：GitHub 網頁的 Run workflow，或網站報告頁的「建立報表」按鈕（/api/reports/build）
+  workflow_dispatch:
+    inputs:
+      date:
+        description: '批次寫入日 YYYY-MM-DD（空白＝最新一批）'
+        required: false
+      since:
+        description: '回補：這天（含）以後的每一批，例 2026-06-11（填了就不看 date）'
+        required: false
+      month:
+        description: '只做這個交易月的月報 YYYY-MM（填了就不看其他欄）'
+        required: false
+
+# 同時只跑一個，避免兩次執行搶同一個版本號
+concurrency:
+  group: reports
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # 一次性授權見 scripts/reports/drive-auth.ts；沒設定時只會跳過 Drive 並顯示警告
+      GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+      GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+      GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+      # PDF 直接印正式站（Vercel 部署的 main），Actions 不另外建置網站；用機器上已裝的 Chrome
+      REPORT_BASE_URL: https://tainan-realestate-ai.vercel.app
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: 凍結存檔、PDF、上傳 Drive
+        env:
+          # 手動輸入經環境變數傳入，不直接拼進指令（避免注入）
+          INPUT_DATE: ${{ inputs.date }}
+          INPUT_SINCE: ${{ inputs.since }}
+          INPUT_MONTH: ${{ inputs.month }}
+        run: |
+          args=()
+          if [ -n "$INPUT_MONTH" ]; then args+=(--month "$INPUT_MONTH")
+          elif [ -n "$INPUT_SINCE" ]; then args+=(--since "$INPUT_SINCE")
+          elif [ -n "$INPUT_DATE" ]; then args+=(--date "$INPUT_DATE"); fi
+          npx tsx scripts/reports/run.ts "${args[@]}"

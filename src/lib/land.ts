@@ -89,7 +89,7 @@ export const NON_URBAN_FAR: Record<string, { coverage: number; far: number }> = 
 
 // ── 備註標籤 ──────────────────────────────────────────────────
 
-/** 備註關鍵字 → 標籤；excluded = 行情統計會排除（與 queries/land.ts 的 LAND_SCOPE_SQL 一致） */
+/** 備註關鍵字 → 標籤；excluded = 行情統計會排除（與 queries/landScope.ts 的 LAND_SCOPE_SQL 一致） */
 export const NOTE_TAGS: { label: string; re: RegExp; excluded: boolean }[] = [
   { label: '特殊關係',   re: /特殊關係|共有土地/,            excluded: true },
   { label: '協議價購',   re: /協議價購/,                    excluded: true },
