@@ -39,6 +39,14 @@ jobs:
         # 增量模式：已有座標的 location_key 自動跳過，只補新交易帶來的新地址
         run: python scripts/fetch_locations_v2.py
 
+      - name: Enrich companies from tax registry
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        # 財政部稅籍登記（每日更新）補統編、資本額、設立日期；非必要步驟，失敗不影響本次更新
+        continue-on-error: true
+        run: python scripts/enrich_companies_tax.py
+
       # 網站查詢有 1 小時快取（unstable_cache）；資料寫完立刻讓它失效，新資料才會馬上出現。
       # 前面任一步失敗也照跑（可能已寫入部分資料），只有整個 run 被取消才跳過。
       - name: Revalidate site cache
