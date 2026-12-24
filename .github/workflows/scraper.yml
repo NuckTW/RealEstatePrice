@@ -46,3 +46,12 @@ jobs:
         # 財政部稅籍登記（每日更新）補統編、資本額、設立日期；非必要步驟，失敗不影響本次更新
         continue-on-error: true
         run: python scripts/enrich_companies_tax.py
+
+      - name: Rebuild on-sale projects
+        # 在售建案地圖：用剛匯入的成交與備查重算狀態，只下載有新建案的行政區地號檔
+        # 失敗不影響前面已匯入的實價登錄（地圖沿用上一次的結果）
+        if: ${{ !cancelled() }}
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python scripts/build_sales_projects.py --write

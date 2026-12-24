@@ -10,6 +10,7 @@ import type { TrendRow } from '@/components/KpiTrend'
 import { buildApiQuery } from '@/lib/globalFilters'
 import { percentileRange } from '@/lib/colorScale'
 import type { CancelMeta, CancelMode } from '@/lib/cancellation'
+import MapSwitch from './MapSwitch'
 import WorkbenchMap, { type AreaShape } from './WorkbenchMap'
 import IntelPanel from './IntelPanel'
 import {
@@ -205,6 +206,7 @@ export default function MapWorkbench() {
           position: 'absolute', top: 12, left: 12, right: 12, zIndex: 1050,
           display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap', pointerEvents: 'none',
         }}>
+          <div style={{ pointerEvents: 'auto' }}><MapSwitch active="deals" /></div>
           <div style={{ position: 'relative', flex: '1 1 220px', maxWidth: 320, pointerEvents: 'auto' }}>
             <input
               id="wb-search" type="search" value={q} onChange={e => setQ(e.target.value)}
