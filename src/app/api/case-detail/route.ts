@@ -55,8 +55,9 @@ async function caseCancellations(district: string, name: string) {
 export async function GET(req: NextRequest) {
   const p = req.nextUrl.searchParams
   const caseType = p.get('case_type') ?? 'presale'   // 'presale' | 'existing'
-  const district = p.get('district') ?? ''
-  const name     = p.get('name') ?? ''
+  // 長度上限：明細與解約查詢共用，避免超長字串打到資料庫
+  const district = (p.get('district') ?? '').slice(0, 20)
+  const name     = (p.get('name') ?? '').slice(0, 120)   // 成屋的 name 是去樓層地址，120 字足夠
 
   try {
     const [rows, cancellations] = await Promise.all([
