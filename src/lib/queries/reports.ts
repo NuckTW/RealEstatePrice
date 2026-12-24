@@ -268,7 +268,7 @@ export function fetchAreaBase(run: Runner, base: { batches: string[] } | { month
 /**
  * 本期土地的使用分區統計：全市（is_all = 1）與各行政區。
  * 分組沿用土地頁的 ZONE_CLASS_SQL，但丁種建築用地（工業性質）從非都市建地拆出來成 nind；
- * ok＝可比（LAND_SCOPE_SQL：排除持分、特殊關係、公設、政府標讓售），單價與面積只算可比的。
+ * ok＝可比（LAND_SCOPE_SQL：排除持分、特殊關係、公設、政府標讓售、未滿 10 坪），單價與面積只算可比的。
  */
 export function fetchLandStats(run: Runner, period: { batch: string } | { month: string }): Promise<Row[]> {
   const pct = (q: number, col: string, digits: number) =>

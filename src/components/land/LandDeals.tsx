@@ -1,7 +1,7 @@
 'use client'
 
 import {
-  SIZE_BANDS, ZONE_FILTER_OPTIONS, ZONE_META, formatParcels, noteTags,
+  MIN_SCOPE_PING, SIZE_BANDS, ZONE_FILTER_OPTIONS, ZONE_META, formatParcels, noteTags,
   type LandDealRow, type LandDealsResponse,
 } from '@/lib/land'
 import { Card, Seg, Select, ZoneDot, useKeyedState, useLandFetch, DISTRICT_OPTIONS, YEAR_OPTIONS, fmtInt, fmtUnit, rocDate } from './landUi'
@@ -35,6 +35,7 @@ function rowTags(r: LandDealRow) {
   if (r.shareType && r.shareType !== '全筆') tags.push({ label: r.shareType === '混合' ? '持分＋全筆' : '持分', out: true })
   if (!r.shareType) tags.push({ label: '持分不明', out: true })
   if (r.zone === 'pub') tags.push({ label: '道路公設', out: true })
+  if (r.areaPing != null && r.areaPing < MIN_SCOPE_PING) tags.push({ label: `未滿 ${MIN_SCOPE_PING} 坪`, out: true })
   for (const t of noteTags(r.notes)) tags.push({ label: t.label, out: t.excluded, good: t.label === '抵費地' })
   return tags
 }
@@ -58,7 +59,7 @@ export default function LandDeals({ filter, onChange }: { filter: DealFilter; on
   return (
     <Card
       title="獵地清單"
-      sub={filter.scope === 'clean' ? '行情交易（已排除持分、特殊關係、協議價購、公設保留地、道路用地、政府標讓售）' : '全部土地交易，口徑外的件以灰字標示'}
+      sub={filter.scope === 'clean' ? '行情交易（已排除持分、特殊關係、協議價購、公設保留地、道路用地、政府標讓售、未滿 10 坪）' : '全部土地交易，口徑外的件以灰字標示'}
       right={<Seg label="交易範圍" value={filter.scope} onChange={v => set({ scope: v })} options={[{ id: 'clean', label: '行情交易' }, { id: 'all', label: '全部交易' }]} />}
       foot="地坪單價＝總價 ÷ 土地面積（萬/坪）。地號取自官方土地明細；同一筆交易有多筆地號時全部列出。地上有未登記建物或農作物的件，價格可能含地上物。"
     >

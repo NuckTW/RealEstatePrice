@@ -244,7 +244,7 @@ export function LandTable({ r, view, print, right }: { r: AnyReport; view: AreaV
         </div>
       )}
       <p className="rp-foot">
-        單價：萬/坪。可比＝排除持分、特殊關係、公設與政府標讓售。可比不到 {LAND_MIN} 筆只列筆數，滿 {SMALL_N} 筆才列中間一半的範圍。
+        單價：萬/坪。可比＝排除持分、特殊關係、公設、政府標讓售與未滿 10 坪。可比不到 {LAND_MIN} 筆只列筆數，滿 {SMALL_N} 筆才列中間一半的範圍。
       </p>
     </section>
   )

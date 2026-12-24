@@ -9,7 +9,7 @@ import LandSectionsTable, { DEFAULT_SECTION_FILTER, type SectionFilter } from '.
 import LandCalculator from './LandCalculator'
 
 const SECTIONS = [
-  { id: 'market',   label: '行情',     desc: '各分區地坪單價季走勢與各區比較（行情交易：已排除持分、特殊關係、協議價購、公設保留地、道路用地、政府標讓售）' },
+  { id: 'market',   label: '行情',     desc: '各分區地坪單價季走勢與各區比較（行情交易：已排除持分、特殊關係、協議價購、公設保留地、道路用地、政府標讓售、未滿 10 坪）' },
   { id: 'deals',    label: '獵地清單', desc: '逐筆土地交易，依行政區、分區、面積、期間篩選；可切換看全部交易' },
   { id: 'sections', label: '地段行情', desc: '同一地段的成交價區間，點地段名稱看逐筆交易' },
   { id: 'calc',     label: '銷坪試算', desc: '地坪單價換成每銷坪土地成本，對照該區預售行情' },
