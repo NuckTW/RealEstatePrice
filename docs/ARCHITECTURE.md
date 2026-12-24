@@ -82,9 +82,10 @@ flowchart TB
     STEP3 --> STEP4["4/4 備查建案<br/>戶數・建照・起造人 → presale_projects、companies"]
     STEP4 --> LOG["寫入 scrape_logs 執行紀錄"]
     LOG --> STEP5["5/5 補齊新地址座標<br/>fetch_locations_v2.py（增量）"]
-    STEP5 --> STEP6["6/7 公司補資料<br/>稅籍登記 → 統編・資本額・設立日期"]
-    STEP6 --> STEP7["7/7 清網站快取<br/>revalidate_cache.py → /api/revalidate"]
-    STEP7 --> DONE(["完成<br/>網站下一次請求即反映新資料"])
+    STEP5 --> STEP6["6/8 公司補資料<br/>稅籍登記 → 統編・資本額・設立日期"]
+    STEP6 --> STEP7["7/8 重算在售建案<br/>build_sales_projects.py → sales_projects"]
+    STEP7 --> STEP8["8/8 清網站快取<br/>revalidate_cache.py → /api/revalidate"]
+    STEP8 --> DONE(["完成<br/>網站下一次請求即反映新資料"])
 ```
 
 ### 流程說明
@@ -122,8 +123,18 @@ flowchart TB
   相隔滿 1 年才年化。第二階段資料表不存在時，搜尋退回舊版 SQL、公司頁只顯示第一階段內容。
 - **座標補齊（`building_locations`）**：新交易帶來的新地址/新建案沒有座標就不會出現在地圖上
   （個案統計等不需座標的頁面不受影響）。`fetch_locations_v2.py`（Mapbox geocoding）已排進
-  每次月度更新（在公司補資料、清快取之前），增量模式——已有座標的 `location_key` 自動跳過，只查新地址。
+  每次月度更新（在公司補資料、重算在售建案、清快取之前），增量模式——已有座標的 `location_key` 自動跳過，只查新地址。
   需要 `MAPBOX_TOKEN`（repo secret，免費額度 10 萬次/月）。
+- **在售建案（`sales_projects`、`sales_project_reviews`）**：`build_sales_projects.py` 用備查清單、預售成交、完工登記日
+  推估每案的銷售狀態與工程狀態，供 `/selling` 地圖使用（預設試算，`--write` 才寫入；只更新有變的列；案數少兩成以上會停止寫入）。
+  - 狀態規則寫在腳本開頭：近 6 個月有預售申報＝高信心在售、6～12 個月＝中；已申報 ≥95% 戶數＝推估完銷；
+    完工後用「該戶第一次成交、且不是預售交屋的重複申報」推估首售（實價登錄沒有賣方欄位，可能混到屋主轉售）。
+  - 位置用臺南市「宗地地號經緯度」開放資料（data.gov.tw 179440）對備查地號，命中約 95%；對不到才退到路段、地段中心。
+    只下載有新案或地號變動的行政區檔案，對不到的案子每月第一旬重試。
+  - 開工日只有 112 年以前可查，之後一律標「未知」，不用發照日去猜。
+  - 人工確認存在另一張表，重算不會蓋掉；合併規則（含「確認後又有成交 → 需重新確認」）在 `src/lib/selling.ts` 的 `mergeReview`。
+    備註是內部筆記，公開的 `/api/selling` 不會帶，要密碼走 `GET /api/selling/review` 讀。
+  - ⚠️ 591 服務條款第 30 條禁止爬蟲、樂居擋自動讀取：網站只放查詢連結給人點，程式不可以去抓，也不存它們的內容。
 - **清快取**：網站查詢以 `unstable_cache` 快取 1 小時。workflow 最後一步跑 `scripts/revalidate_cache.py`
   （前面步驟失敗也照跑），對 `/api/revalidate` 送出用 `SUPABASE_SERVICE_ROLE_KEY` 算的 HMAC 簽章（不另設密鑰、金鑰本身不送出），讓 `transactions` 標籤立即失效。
   本機手動跑爬蟲或改資料後也要手動跑一次，否則最多 1 小時後才會看到新資料。

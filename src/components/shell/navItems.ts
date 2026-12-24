@@ -12,5 +12,6 @@ export const NAV_ITEMS = [
 export const FILTER_ROUTES = ['/', '/market', '/projects']
 
 export function isActive(pathname: string, href: string): boolean {
-  return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`)
+  // 在售建案（/selling）是行情地圖的另一張圖，導覽列一樣亮「行情地圖」
+  return href === '/' ? pathname === '/' || pathname === '/selling' : pathname === href || pathname.startsWith(`${href}/`)
 }
