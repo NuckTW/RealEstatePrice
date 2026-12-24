@@ -30,7 +30,7 @@ flowchart TB
     end
 
     subgraph app["Next.js 16（Vercel 部署）"]
-        LIB["lib 層：filters + queries/*<br/>unstable_cache 1 小時快取"]
+        LIB["lib 層：filters + queries/*<br/>unstable_cache 1 小時快取<br/>（排程寫完打 /api/revalidate 立即失效）"]
         API["API Routes<br/>charts・map・analysis・case-detail<br/>meta・price-index・supply・chat"]
         PAGES["頁面<br/>數據看板・數據分析・價格指數<br/>市場供給・AI 問答"]
     end
@@ -58,7 +58,7 @@ flowchart TB
 | 資料來源 | 實價登錄（成屋＋預售屋）每 10 天更新一批；公會開放資料含建照/使照（月）與新建餘屋（季）；價格指數為官方研究報告靜態資料（基期 110 年 1 月 = 100） |
 | 排程管線 | 兩條 GitHub Actions 排程獨立執行，皆透過 `SUPABASE_SERVICE_ROLE_KEY`（repo secret）寫入；所有寫入採 upsert 去重，重複執行不會產生重複資料 |
 | 資料庫 | 應用層只透過 `execute_query` RPC 查詢（僅允許 SELECT，只開放給 service role）；AI 問答由 LLM 產生的 SQL 改走 `chat_query`（以唯讀 `chat_reader` 身分執行、只能讀 transactions 與統計 view、8 秒逾時）；DDL 一律手動在 Supabase SQL Editor 執行，migration 檔存放於 `supabase/migrations/` |
-| 應用層 | 查詢邏輯集中在 `src/lib/queries/`（依領域分檔），篩選條件解析共用 `src/lib/filters.ts`；查詢結果以 SQL 字串為 key 快取 1 小時（資料每月僅更新數次，不影響時效） |
+| 應用層 | 查詢邏輯集中在 `src/lib/queries/`（依領域分檔），篩選條件解析共用 `src/lib/filters.ts`；查詢結果以 SQL 字串為 key 快取 1 小時，標籤 `transactions`；排程寫完資料後由 `scripts/revalidate_cache.py` 呼叫 `/api/revalidate`（`revalidateTag(…, { expire: 0 })`）立即失效，1 小時只是保底 |
 | 部署 | GitHub push 至 main 即觸發 Vercel 自動部署 |
 
 ---
@@ -82,9 +82,10 @@ flowchart TB
     STEP3 --> STEP4["4/4 備查建案<br/>戶數・建照・起造人 → presale_projects、companies"]
     STEP4 --> LOG["寫入 scrape_logs 執行紀錄"]
     LOG --> STEP5["5/5 補齊新地址座標<br/>fetch_locations_v2.py（增量）"]
-    STEP5 --> STEP6["6/6 公司補資料<br/>稅籍登記 → 統編・資本額・設立日期"]
-    STEP6 --> STEP7["7/7 重算在售建案<br/>build_sales_projects.py → sales_projects"]
-    STEP7 --> DONE(["完成<br/>網站於 1 小時內反映（API 快取到期）"])
+    STEP5 --> STEP6["6/8 公司補資料<br/>稅籍登記 → 統編・資本額・設立日期"]
+    STEP6 --> STEP7["7/8 重算在售建案<br/>build_sales_projects.py → sales_projects"]
+    STEP7 --> STEP8["8/8 清網站快取<br/>revalidate_cache.py → /api/revalidate"]
+    STEP8 --> DONE(["完成<br/>網站下一次請求即反映新資料"])
 ```
 
 ### 流程說明
@@ -97,6 +98,7 @@ flowchart TB
 - **金鑰輪替注意**：`SUPABASE_SERVICE_ROLE_KEY` 必須同步更新三處——本機 `.env.local`、
   Vercel 環境變數、GitHub repo secrets。漏更新 GitHub secret 時 workflow 仍顯示成功
   （寫入錯誤不會讓 job fail），需查 log 中的「寫入」字樣確認。
+  例外：GitHub 與 Vercel 的金鑰不一致時，最後的清快取步驟會回 401 並讓 job 變紅，可當作漏同步的警示。
 - **建設公司（`companies`、`project_companies`）**：`fetch_buildcase.py` 把備查 CSV 的起造人正規化成法人名稱
   （去除代表人姓名、自然人只記 `builder_individual`、不存姓名），並建 `project_permits`（建照號）與
   `project_name_map`（交易表建案名寫法 → 備查建案名，處理全形半形、標點、中文期數）。
@@ -121,7 +123,7 @@ flowchart TB
   相隔滿 1 年才年化。第二階段資料表不存在時，搜尋退回舊版 SQL、公司頁只顯示第一階段內容。
 - **座標補齊（`building_locations`）**：新交易帶來的新地址/新建案沒有座標就不會出現在地圖上
   （個案統計等不需座標的頁面不受影響）。`fetch_locations_v2.py`（Mapbox geocoding）已排進
-  每次月度更新的最後一步，增量模式——已有座標的 `location_key` 自動跳過，只查新地址。
+  每次月度更新（在公司補資料、重算在售建案、清快取之前），增量模式——已有座標的 `location_key` 自動跳過，只查新地址。
   需要 `MAPBOX_TOKEN`（repo secret，免費額度 10 萬次/月）。
 - **在售建案（`sales_projects`、`sales_project_reviews`）**：`build_sales_projects.py` 用備查清單、預售成交、完工登記日
   推估每案的銷售狀態與工程狀態，供 `/selling` 地圖使用（預設試算，`--write` 才寫入；只更新有變的列；案數少兩成以上會停止寫入）。
@@ -133,6 +135,10 @@ flowchart TB
   - 人工確認存在另一張表，重算不會蓋掉；合併規則（含「確認後又有成交 → 需重新確認」）在 `src/lib/selling.ts` 的 `mergeReview`。
     備註是內部筆記，公開的 `/api/selling` 不會帶，要密碼走 `GET /api/selling/review` 讀。
   - ⚠️ 591 服務條款第 30 條禁止爬蟲、樂居擋自動讀取：網站只放查詢連結給人點，程式不可以去抓，也不存它們的內容。
+- **清快取**：網站查詢以 `unstable_cache` 快取 1 小時。workflow 最後一步跑 `scripts/revalidate_cache.py`
+  （前面步驟失敗也照跑），對 `/api/revalidate` 送出用 `SUPABASE_SERVICE_ROLE_KEY` 算的 HMAC 簽章（不另設密鑰、金鑰本身不送出），讓 `transactions` 標籤立即失效。
+  本機手動跑爬蟲或改資料後也要手動跑一次，否則最多 1 小時後才會看到新資料。
+  （實例：2026-12-21 本機補跑後資料庫已有 115/11 預售 68 筆，正式站地圖卻回 0 個點，就是快取未失效。）
 
 ---
 

@@ -55,3 +55,11 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python scripts/build_sales_projects.py --write
+
+      # 網站查詢有 1 小時快取（unstable_cache）；資料寫完立刻讓它失效，新資料才會馬上出現。
+      # 前面任一步失敗也照跑（可能已寫入部分資料），只有整個 run 被取消才跳過。
+      - name: Revalidate site cache
+        if: ${{ !cancelled() }}
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python scripts/revalidate_cache.py

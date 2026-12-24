@@ -27,6 +27,22 @@
 ### 資料自動更新
 - GitHub Actions 每月 1 日、11 日、21 日自動抓取內政部最新實價登錄資料
 - GitHub Actions 每月 3 日自動抓取公會開放資料（建照、使照、新建餘屋）
+- 兩支 workflow 最後一步會呼叫 `/api/revalidate` 讓網站快取立即失效，新資料不用等 1 小時快取到期
+
+### 本機手動更新資料後要清快取
+網站查詢有 1 小時快取。本機手動跑爬蟲或任何寫入 Supabase 的腳本（`fetch_latest.py`、`fetch_locations_v2.py`、回填／清理腳本、在 SQL Editor 改資料）之後，在專案根目錄執行：
+
+```bash
+python scripts/revalidate_cache.py
+```
+
+不需要另設密鑰：腳本用 `.env.local` 本來就有的 `SUPABASE_SERVICE_ROLE_KEY` 算簽章（金鑰本身不送出）。沒跑的話新資料最多 1 小時後才會出現。
+
+本機已登入 Vercel CLI 時也可以改用下面這行（2026-12-21 在正式站實測有效）：
+
+```bash
+vercel cache invalidate --tag transactions --yes
+```
 
 ---
 

@@ -23,11 +23,18 @@ export async function runChatQuery(sql: string): Promise<{ rows: Row[]; error: {
 }
 
 /**
+ * 所有 cachedQuery 共用的快取標籤（ISR 頁面用到 cachedQuery 時也會一併掛上這個標籤）。
+ * 資料寫入後由 /api/revalidate 對這個標籤呼叫 revalidateTag，讓網站立即讀到新資料。
+ */
+export const TRANSACTIONS_CACHE_TAG = 'transactions'
+
+/**
  * 帶快取的唯讀查詢：以 SQL 字串為快取 key。
- * 資料由 scraper 於每月 1、11、21 日更新，1 小時快取不影響時效性。
+ * 爬蟲寫完資料會打 /api/revalidate 讓快取立即失效（見 scripts/revalidate_cache.py）；
+ * revalidate: 3600 只是保底（例如手動在 SQL Editor 改資料、忘了清快取時，最多 1 小時後自動更新）。
  */
 export const cachedQuery = unstable_cache(
   (sql: string) => runQuery(sql),
   ['execute-query'],
-  { revalidate: 3600, tags: ['transactions'] }
+  { revalidate: 3600, tags: [TRANSACTIONS_CACHE_TAG] }
 )
