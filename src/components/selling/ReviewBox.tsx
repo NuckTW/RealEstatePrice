@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { savePassword, usePassword } from '@/lib/chatPassword'
 import { REVIEW_META, lookupLinks, rocDay, type ReviewStatus, type SellingProject } from '@/lib/selling'
 import type { LatLon } from './SellingMap'
@@ -17,12 +17,29 @@ export default function ReviewBox({ p, draft, onEdit, onSaved }: {
   onSaved: () => Promise<void>
 }) {
   const pw = usePassword()
-  const [note, setNote] = useState(p.review?.note ?? '')
+  /** 備註是內部筆記，要密碼才讀得到；saved＝null 代表還沒讀到，這時不開放編輯，免得蓋掉舊的 */
+  const [note, setNote] = useState('')
+  const [saved, setSaved] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null)
-  /** 還沒輸入密碼時，先記住要送什麼，輸入後直接送出 */
+  /** 還沒輸入密碼時，先記住要送什麼，輸入後直接送出；空物件＝只是要看備註 */
   const [pending, setPending] = useState<Record<string, unknown> | null>(null)
   const [input, setInput] = useState('')
+
+  const loadNote = useCallback(async (password: string) => {
+    try {
+      const res = await fetch(`/api/selling/review?key=${encodeURIComponent(p.project_key)}`, { headers: { 'x-chat-password': password }, cache: 'no-store' })
+      const j = (await res.json().catch(() => ({}))) as { note?: string | null; error?: string }
+      if (res.status === 401) { savePassword(''); setPending({}); setMsg({ bad: true, text: '密碼錯誤，請重新輸入' }); return }
+      if (!res.ok) { setMsg({ bad: true, text: j.error ?? '讀取備註失敗' }); return }
+      setSaved(j.note ?? ''); setNote(j.note ?? '')
+      setPending(null); setInput(''); setMsg(null)
+      savePassword(password)
+    } catch { setMsg({ bad: true, text: '讀取備註失敗，請稍後再試' }) }
+  }, [p.project_key])
+  const needNote = saved === null
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- 有密碼時讀一次備註
+  useEffect(() => { if (pw && needNote) void loadNote(pw) }, [pw, needNote, loadNote])
 
   async function send(patch: Record<string, unknown>, password: string) {
     setBusy(true); setMsg(null)
@@ -36,6 +53,7 @@ export default function ReviewBox({ p, draft, onEdit, onSaved }: {
       if (!res.ok) { setMsg({ bad: true, text: j.error ?? `儲存失敗（${res.status}）` }); return }
       savePassword(password)
       setPending(null); setInput('')
+      if ('note' in patch) setSaved((patch.note as string | null) ?? '')
       if ('position' in patch) onEdit(false)
       await onSaved()
       setMsg({ bad: false, text: '已儲存' })
@@ -46,7 +64,7 @@ export default function ReviewBox({ p, draft, onEdit, onSaved }: {
   const submit = (patch: Record<string, unknown>) => { if (pw) void send(patch, pw); else { setMsg(null); setPending(patch) } }
 
   const current = p.review?.status ?? null
-  const noteChanged = note.trim() !== (p.review?.note ?? '')
+  const noteChanged = saved !== null && note.trim() !== saved
   return (
     <section aria-label="人工確認" className="sr-box">
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
@@ -69,8 +87,15 @@ export default function ReviewBox({ p, draft, onEdit, onSaved }: {
       </div>
 
       <div className="sr-row">
-        <input className="sr-input" value={note} maxLength={200} onChange={e => setNote(e.target.value)} placeholder="備註（自己看的，例：剩 3 戶、現場接待中心還在）" aria-label="備註" />
-        <button type="button" className="sr-btn" disabled={busy || !noteChanged} onClick={() => submit({ note: note.trim() || null })}>存備註</button>
+        {saved === null && !pw ? (
+          <button type="button" className="sr-btn sr-ghost" onClick={() => { setMsg(null); setPending({}) }}>輸入密碼看備註</button>
+        ) : (
+          <>
+            <input className="sr-input" value={note} maxLength={200} disabled={saved === null} onChange={e => setNote(e.target.value)}
+              placeholder={saved === null ? '讀取備註中…' : '內部備註（要密碼才看得到，例：剩 3 戶）'} aria-label="內部備註" />
+            <button type="button" className="sr-btn" disabled={busy || !noteChanged} onClick={() => submit({ note: note.trim() || null })}>存備註</button>
+          </>
+        )}
       </div>
 
       <div className="sr-row">
@@ -89,7 +114,7 @@ export default function ReviewBox({ p, draft, onEdit, onSaved }: {
       </div>
 
       {pending && (
-        <form className="sr-row" onSubmit={e => { e.preventDefault(); if (input) void send(pending, input) }}>
+        <form className="sr-row" onSubmit={e => { e.preventDefault(); if (input) void (Object.keys(pending).length ? send(pending, input) : loadNote(input)) }}>
           <input className="sr-input" type="password" autoFocus value={input} onChange={e => setInput(e.target.value)} placeholder="密碼（同 AI 問答）" aria-label="密碼" />
           <button type="submit" className="sr-btn" data-on disabled={!input || busy}>確定</button>
           <button type="button" className="sr-btn sr-ghost" onClick={() => { setPending(null); setInput(''); setMsg(null) }}>取消</button>

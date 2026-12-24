@@ -48,7 +48,6 @@ export interface SalesProjectRow {
 export interface ReviewRow {
   project_key: string
   status: ReviewStatus | null
-  note: string | null
   lat: number | null
   lon: number | null
   checked_at: string | null
@@ -59,7 +58,8 @@ export interface SellingProject extends Omit<SalesProjectRow, 'loc_precision'> {
   status: SellingStatus
   confidence: Confidence
   loc_precision: LocPrecision | null
-  review: { status: ReviewStatus | null; note: string | null; checkedAt: string | null } | null
+  /** 公開的部分；備註是內部筆記，不放進來（要密碼，另外走 /api/selling/review 讀） */
+  review: { status: ReviewStatus | null; checkedAt: string | null } | null
   /** 需要重新確認的原因；null＝不用 */
   recheck: string | null
 }
@@ -123,7 +123,7 @@ export function mergeReview(p: SalesProjectRow, r: ReviewRow | undefined, now: n
     lat: moved ? Number(r!.lat) : p.lat != null ? Number(p.lat) : null,
     lon: moved ? Number(r!.lon) : p.lon != null ? Number(p.lon) : null,
     loc_precision: moved ? 'manual' : p.loc_precision,
-    review: r ? { status: r.status, note: r.note, checkedAt: r.checked_at } : null,
+    review: r ? { status: r.status, checkedAt: r.checked_at } : null,
   }
 }
 

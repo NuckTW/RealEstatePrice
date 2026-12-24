@@ -1,14 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { checkAccess } from '@/lib/aiGuard'
-import { saveReview, type ReviewPatch } from '@/lib/queries/selling'
+import { fetchReviewNote, saveReview, type ReviewPatch } from '@/lib/queries/selling'
 import { REVIEW_META, TAINAN_BOUNDS, type ReviewStatus } from '@/lib/selling'
 
 /**
  * 人工確認（需密碼，與 AI 問答同一組）
+ *   GET  ?key=                               讀備註（內部筆記，公開的 /api/selling 不會帶）
  *   POST { key, status?, note?, position? }  有帶的欄位才改；帶 null 代表清除
  * 只存自己的判斷：status、短註、位置；不收外部網站的內容。
  */
 const NOTE_MAX = 200
+
+export async function GET(req: NextRequest) {
+  const access = checkAccess(req)
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
+  const key = req.nextUrl.searchParams.get('key')
+  if (!key || key.length > 200) return NextResponse.json({ error: '缺少建案代號' }, { status: 400 })
+  try {
+    return NextResponse.json({ note: await fetchReviewNote(key) }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (err) {
+    console.error('[/api/selling/review]', err)
+    return NextResponse.json({ error: '讀取備註失敗' }, { status: 500 })
+  }
+}
 
 export async function POST(req: NextRequest) {
   const access = checkAccess(req)

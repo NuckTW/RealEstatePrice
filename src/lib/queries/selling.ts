@@ -18,7 +18,7 @@ export async function fetchSelling(): Promise<{ projects: SellingProject[]; upda
       FROM sales_projects
       ORDER BY project_key
     `),
-    supabaseAdmin.from('sales_project_reviews').select('project_key, status, note, lat, lon, checked_at').limit(5000),
+    supabaseAdmin.from('sales_project_reviews').select('project_key, status, lat, lon, checked_at').limit(5000),
   ])
   if (reviews.error) throw reviews.error
   const byKey = new Map((reviews.data as ReviewRow[]).map(r => [r.project_key, r]))
@@ -35,6 +35,13 @@ export async function fetchSelling(): Promise<{ projects: SellingProject[]; upda
       }),
     updatedAt: list.reduce<string | null>((m, p) => (!m || p.updated_at > m ? p.updated_at : m), null),
   }
+}
+
+/** 讀備註（內部筆記，呼叫端要先檢查密碼） */
+export async function fetchReviewNote(projectKey: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.from('sales_project_reviews').select('note').eq('project_key', projectKey).maybeSingle()
+  if (error) throw error
+  return data?.note ?? null
 }
 
 export interface ReviewPatch {
